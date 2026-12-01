@@ -197,7 +197,8 @@
     nth: '第 N 件 X 折',
     bundle: 'N 件 $X（組合價）',
     unitoff: '單件折扣',
-    threshold: '滿額折抵（整單）'
+    threshold: '滿額折抵（整單）',
+    brand: '依品牌／廠商：任選 N 件現折 $X'
   };
   const GROUP_TYPES = ['buyget', 'nth', 'bundle'];
 
@@ -253,6 +254,10 @@
     if (type === 'nth') return '第' + p.n + '件' + Number(p.zhe) + '折';
     if (type === 'bundle') return p.n + '件 $' + p.total;
     if (type === 'unitoff') return p.mode === 'zhe' ? '每件' + Number(p.value) + '折' : '每件折 $' + p.value;
+    if (type === 'brand') {
+      const who = (p.brands || []).join('、') + ((p.brands || []).length && p.keyword ? '・' : '') + (p.keyword ? '含「' + p.keyword + '」' : '');
+      return '買' + (who || '指定品牌') + '，任選' + p.n + '件現折 $' + p.off;
+    }
     if (type === 'threshold') return '滿 $' + p.threshold + ' 折 $' + p.amount + (p.repeat ? '（每滿累計）' : '');
     return String(type);
   }
@@ -328,6 +333,38 @@
     return { total, disc, notes };
   }
 
+  // 品牌規則是否適用於某商品行（line: {brand, name}）
+  function brandMatch(p, line) {
+    p = p || {};
+    const brands = (p.brands || []).map(x => String(x).trim().toLowerCase()).filter(Boolean);
+    const kw = String(p.keyword || '').trim().toLowerCase();
+    if (!brands.length && !kw) return false;
+    const b = String(line.brand || '').trim().toLowerCase();
+    const nm = String(line.name || '').toLowerCase();
+    if (brands.length && !brands.includes(b)) return false;
+    if (kw && !(nm.includes(kw) || b.includes(kw))) return false;
+    return true;
+  }
+
+  // 會員點數：pts = {earnPer, redeemPer, round, balance}；total = 折扣後、點數折抵前的金額
+  function pointsCalc(pts, total, wantUse) {
+    pts = pts || {};
+    const redeemPer = Number(pts.redeemPer) > 0 ? Number(pts.redeemPer) : 0;
+    const earnPer = Number(pts.earnPer) > 0 ? Number(pts.earnPer) : 0;
+    const bal = Math.max(0, Math.floor(Number(pts.balance) || 0));
+    let use = 0, amt = 0;
+    if (wantUse && redeemPer) {
+      const maxByTotal = Math.floor(total * redeemPer);
+      use = Math.max(0, Math.min(bal, Number.isFinite(Number(wantUse)) && Number(wantUse) > 1 ? Math.floor(Number(wantUse)) : bal, maxByTotal));
+      use = Math.floor(use / redeemPer) * redeemPer;
+      amt = use / redeemPer;
+    }
+    const paid = total - amt;
+    let earn = 0;
+    if (earnPer) { const x = paid / earnPer; earn = pts.round === 'round' ? Math.round(x) : pts.round === 'ceil' ? Math.ceil(x) : Math.floor(x); }
+    return { use, amt, paid, earn, balanceAfter: bal - use + earn };
+  }
+
   /* 購物車特價計算
    * lines: [{itemId, qty, price}]（price 為單件標價，null 表示尚未輸入）
    * rules: [{id, type, params, limit, itemIds}]（已篩成該賣場、該日有效且未被關閉的規則）
@@ -383,6 +420,38 @@
       promoDiscount += n.discount;
     });
 
+    // 2b. 品牌／廠商規則：可與上面各種折扣疊加；各品牌規則之間，同一件商品只算一次
+    const brandRem = qty.slice();
+    rules.filter(r => r.type === 'brand').forEach(r => {
+      const n = Math.floor(Number(r.params.n)), off = Number(r.params.off);
+      if (!(n >= 1) || !(off > 0)) return;
+      const idxs = [];
+      lines.forEach((l, i) => { if (hasPrice[i] && brandRem[i] > 0 && brandMatch(r.params, l)) idxs.push(i); });
+      const units = idxs.reduce((s, i) => s + brandRem[i], 0);
+      let g = Math.floor(units / n);
+      if (Number(r.limit) > 0) g = Math.min(g, Math.floor(Number(r.limit)));
+      if (g < 1) return;
+      const use = g * n;
+      // 從單價高的商品先湊組
+      const order = idxs.slice().sort((a, b) => (unitPrice[b] || 0) - (unitPrice[a] || 0));
+      let left = use; const take = {};
+      order.forEach(i => { const t = Math.min(brandRem[i], left); if (t > 0) { take[i] = t; left -= t; } });
+      const cost = Object.keys(take).reduce((s, i) => s + take[i] * unitPrice[i], 0);
+      const d = Math.min(g * off, cost);
+      if (d <= 1e-9) return;
+      const share = [];
+      Object.keys(take).forEach(i => {
+        i = Number(i);
+        brandRem[i] -= take[i];
+        const amt = d * (take[i] * unitPrice[i]) / (cost || 1);
+        best.disc[i] += amt;
+        if (amt > 1e-9) { promos[i].push({ ruleId: r.id, amount: amt }); share.push([i, amt]); }
+      });
+      applied.add(r.id);
+      promoDiscount += d;
+      best.notes.push({ ruleId: r.id, units: use, groups: g, discount: d, lines: share });
+    });
+
     // 3. 進位
     const nets = raw.map((x, i) => x - off[i] * qty[i] - best.disc[i]);
     const rd = roundNets(nets, mode);
@@ -419,7 +488,7 @@
     DATA_VERSION, DEFAULT_CATEGORIES, DEFAULT_STORES, BIGGO_TEMPLATE, ROUNDING_MODES, TABLES,
     uid, todayStr, stamp, applyRound, splitMode, unitPrice, cartTotals, latestByStore, lowestPrice,
     searchUrl, isHttpUrl, buildExport, migrate, mergeData, fmtMoney,
-    PROMO_TYPES, GROUP_TYPES, zheToFraction, groupInfo, dealAverage, effectivePrice, unitOffPrice,
+    PROMO_TYPES, GROUP_TYPES, brandMatch, pointsCalc, zheToFraction, groupInfo, dealAverage, effectivePrice, unitOffPrice,
     describePromo, campaignStatus, computePromos
   };
 });
