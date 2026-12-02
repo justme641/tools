@@ -3,16 +3,39 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.4.0';
+  const VERSION = '0.5.0';
   const CHANGELOG = [
+    ['0.5.0', '2026-12-02', '品牌特價可用品牌／分類／關鍵字（任一符合）且可設滿額現折；購物車可選購物日期並顯示湊件進度；購物紀錄可編輯（折扣可重算或手動覆蓋）；單位可自訂（如 100張）；商品分類分主類／次類'],
     ['0.4.0', '2026-12-01', '浮動查價鈕改放大鏡圖示；單價兩行對齊；新增「依品牌／廠商」特價（可複選品牌＋名稱關鍵字、可與其他折扣疊加）；賣場會員點數（回饋、折抵、餘額）；單位新增「張」'],
     ['0.3.0', '2026-11-13', '商品編輯頁浮動查價鈕（長按換賣場）；賣場連結收合；編輯／刪除鈕移到頁首；單價改上下兩行；N件$X 單件價可留空；新增「其他賣場」與實際購買處'],
     ['0.2.0', '2026-11-12', '第二階段：特價規則與結帳引擎（含混搭）、特價頁；首頁分類篩選；商品頁區塊可調順序、左右滑動、浮動購物車鈕；歷史價格編輯多選刪除與單價；價格紀錄支援買N件優惠'],
     ['0.1.0', '2026-11-11', '第一階段：掃碼、商品庫、價格紀錄、賣場連結、BigGo 參考、購物車、購物紀錄、JSON 匯出入']
   ];
-  const SETTING_KEYS = ['categories', 'backupDays', 'bigGoTemplate', 'theme', 'itemOrder'];
+  const SETTING_KEYS = ['categories', 'catTree', 'units', 'backupDays', 'bigGoTemplate', 'theme', 'itemOrder'];
   const UNITS = ['ml', 'l', 'g', 'kg', '片', '個', '入', '包', '抽', '瓶', '罐', '張'];
   const PAYS = ['現金', '信用卡', '行動支付', '其他'];
+
+  /* ---------- 單位與分類 ---------- */
+  function unitList() { const u = S.settings.units; return Array.isArray(u) && u.length ? u : UNITS; }
+  function catTree() {
+    const t = S.settings.catTree;
+    if (Array.isArray(t) && t.length) return t;
+    return (S.settings.categories || Core.DEFAULT_CATEGORIES).map(n => ({ name: n, subs: [] }));
+  }
+  function catText(i) { return [i.category, i.subcategory].filter(Boolean).join('／'); }
+  function catTreeToText() { return catTree().map(c => c.name + (c.subs && c.subs.length ? '：' + c.subs.join('、') : '')).join('\n'); }
+  function parseCatTree(txt) {
+    const out = [];
+    String(txt || '').split('\n').forEach(line => {
+      line = line.trim(); if (!line) return;
+      const m = line.split(/[:：]/);
+      const name = m[0].trim(); if (!name) return;
+      const subs = (m[1] || '').split(/[、,，]/).map(x => x.trim()).filter(Boolean);
+      const ex = out.find(o => o.name === name);
+      if (ex) subs.forEach(x => { if (!ex.subs.includes(x)) ex.subs.push(x); }); else out.push({ name, subs });
+    });
+    return out;
+  }
 
   /* ---------- 小工具 ---------- */
   const $ = s => document.querySelector(s);
@@ -142,7 +165,7 @@
       else if (v === 'rule') { html = viewRule(parts[1], params); nav = 'promos'; }
       else if (v === 'campaign') { html = viewCampaign(parts[1]); nav = 'promos'; }
       else if (v === 'records') html = viewRecords();
-      else if (v === 'record') { html = viewRecord(parts[1]); nav = 'records'; }
+      else if (v === 'record') { html = parts[2] === 'edit' ? viewRecordEdit(parts[1]) : viewRecord(parts[1]); nav = 'records'; }
       else if (v === 'settings') html = viewSettings();
       else html = viewHome(params);
     } catch (e) {
@@ -165,31 +188,42 @@
     return '<a class="row" href="#/item/' + esc(i.id) + '">' +
       '<div class="thumb">' + (photo ? '<img src="' + photo + '" alt="">' : '📦') + '</div>' +
       '<div class="grow"><b>' + esc(i.name) + '</b><div class="sub">' +
-      esc([i.brand, specText(i), i.category].filter(Boolean).join(' · ')) + '</div></div>' +
+      esc([i.brand, specText(i), catText(i)].filter(Boolean).join(' · ')) + '</div></div>' +
       '<div class="right">' + (last ? '<b>' + fmt(last.price) + '</b><div class="sub">' + esc(storeName(last.storeId)) + '</div>'
         : '<span class="sub">尚無價格</span>') + '</div></a>';
   }
-  let homeQuery = '', homeCat = '';
+  let homeQuery = '', homeCat = '', homeSub = '';
   let navList = []; // 商品頁左右滑動的順序（取自首頁目前的列表）
   function homeList() {
     const q = homeQuery.trim().toLowerCase();
     let list = S.items.slice();
     if (homeCat === '__none') list = list.filter(i => !i.category);
-    else if (homeCat) list = list.filter(i => i.category === homeCat);
-    if (q) list = list.filter(i => [i.name, i.brand, i.barcode, i.category].some(x => String(x || '').toLowerCase().includes(q)));
+    else if (homeCat) { list = list.filter(i => i.category === homeCat); if (homeSub === '__none') list = list.filter(i => !i.subcategory); else if (homeSub) list = list.filter(i => i.subcategory === homeSub); }
+    if (q) list = list.filter(i => [i.name, i.brand, i.barcode, i.category, i.subcategory].some(x => String(x || '').toLowerCase().includes(q)));
     return list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
   function categoryChips() {
     const counts = {};
     let none = 0;
     S.items.forEach(i => { if (i.category) counts[i.category] = (counts[i.category] || 0) + 1; else none++; });
-    const cats = (S.settings.categories || []).slice();
+    const cats = catTree().map(c => c.name);
     Object.keys(counts).forEach(c => { if (!cats.includes(c)) cats.push(c); });
     const chip = (v, label, n) => '<button class="chipbtn' + (homeCat === v ? ' on' : '') + '" data-act="cat" data-v="' + esc(v) + '">' + esc(label) + ' ' + n + '</button>';
     let h = '<div class="chips">' + chip('', '全部', S.items.length);
     cats.forEach(c => { if (counts[c] || homeCat === c) h += chip(c, c, counts[c] || 0); });
     if (none || homeCat === '__none') h += chip('__none', '未分類', none);
-    return h + '</div>';
+    h += '</div>';
+    const node = homeCat && homeCat !== '__none' ? catTree().find(c => c.name === homeCat) : null;
+    if (node) {
+      const sc = {}; let sn = 0, tot = 0;
+      S.items.filter(i => i.category === homeCat).forEach(i => { tot++; if (i.subcategory) sc[i.subcategory] = (sc[i.subcategory] || 0) + 1; else sn++; });
+      const subs = (node.subs || []).slice(); Object.keys(sc).forEach(x => { if (!subs.includes(x)) subs.push(x); });
+      if (subs.length) {
+        const sb = (v, label, n) => '<button class="chipbtn' + (homeSub === v ? ' on' : '') + '" data-act="subcat" data-v="' + esc(v) + '">' + esc(label) + ' ' + n + '</button>';
+        h += '<div class="chips">' + sb('', '全部' + homeCat, tot) + subs.map(x => sb(x, x, sc[x] || 0)).join('') + (sn ? sb('__none', '未分次類', sn) : '') + '</div>';
+      }
+    }
+    return h;
   }
   function viewHome() {
     const list = homeList();
@@ -278,7 +312,7 @@
       '<button class="nav-arrow" data-act="stepItem" data-d="-1" aria-label="上一筆"' + (pos <= 0 ? ' disabled' : '') + '>‹</button>' +
       '<div class="hero-main">' + (photo ? '<img class="big-photo" src="' + photo + '" alt="">' : '') +
       '<h1>' + esc(it.name) + '</h1>' +
-      '<div class="sub">' + esc([it.brand, it.category, specText(it)].filter(Boolean).join(' · ')) + '</div>' +
+      '<div class="sub">' + esc([it.brand, catText(it), specText(it)].filter(Boolean).join(' · ')) + '</div>' +
       '<div class="sub">條碼：' + esc(it.barcode || '無') + '</div>' +
       (it.note ? '<div style="margin-top:6px">' + esc(it.note) + '</div>' : '') +
       (ids.length > 1 ? '<div class="sub" style="margin-top:6px">' + (pos + 1) + ' / ' + ids.length + ' · 左右滑動切換商品</div>' : '') +
@@ -417,18 +451,23 @@
     const isNew = id === 'new';
     const it = isNew ? { barcode: params.get('barcode') || '', unit: 'ml', packQty: 1 } : itemById(id);
     if (!it) return '<div class="card">找不到這個商品。</div>';
-    const cats = S.settings.categories || Core.DEFAULT_CATEGORIES;
+    const tree = catTree();
+    const mainNames = tree.map(c => c.name); if (it.category && !mainNames.includes(it.category)) mainNames.push(it.category);
+    const subOpts = c => { const n = tree.find(x => x.name === c); const l = n ? n.subs.slice() : []; if (c === it.category && it.subcategory && !l.includes(it.subcategory)) l.push(it.subcategory); return l; };
+    const unitOpts = unitList().slice(); if (it.unit && !unitOpts.includes(it.unit)) unitOpts.push(it.unit);
     const photo = safeImg(it.photo);
     return '<h1>' + (isNew ? '新增商品' : '編輯商品') + '</h1>' +
       '<form class="card" data-form="item" data-id="' + esc(isNew ? '' : it.id) + '">' +
       '<label>條碼（無條碼的商品可留空）</label><input name="barcode" inputmode="numeric" value="' + esc(it.barcode) + '" autocomplete="off">' +
       '<label>名稱 *</label><input name="name" required value="' + esc(it.name) + '">' +
       '<div class="grid2"><div><label>品牌</label><input name="brand" value="' + esc(it.brand) + '"></div>' +
-      '<div><label>分類</label><select name="category"><option value="">（未分類）</option>' +
-      cats.map(c => '<option' + (c === it.category ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></div></div>' +
+      '<div><label>主類別</label><select name="category" data-catsel><option value="">（未分類）</option>' +
+      mainNames.map(c => '<option' + (c === it.category ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select></div></div>' +
+      '<label>次類別</label><select name="subcategory"><option value="">（無）</option>' +
+      subOpts(it.category).map(c => '<option' + (c === it.subcategory ? ' selected' : '') + '>' + esc(c) + '</option>').join('') + '</select>' +
       '<div class="grid2"><div><label>容量／數量</label><input name="size" type="number" inputmode="decimal" step="any" min="0" value="' + esc(it.size) + '"></div>' +
       '<div><label>單位</label><select name="unit">' +
-      UNITS.map(u => '<option' + (u === it.unit ? ' selected' : '') + '>' + esc(u) + '</option>').join('') + '</select></div></div>' +
+      unitOpts.map(u => '<option' + (u === it.unit ? ' selected' : '') + '>' + esc(u) + '</option>').join('') + '</select></div></div>' +
       '<label>每組入數（例如 6 入組填 6）</label><input name="packQty" type="number" inputmode="numeric" min="1" step="1" value="' + esc(it.packQty || 1) + '">' +
       '<label>照片</label>' + (photo ? '<img class="big-photo" id="photoPrev" src="' + photo + '" alt="">' : '<img class="big-photo" id="photoPrev" style="display:none" alt="">') +
       '<input id="photoFile" type="file" accept="image/*">' +
@@ -472,10 +511,10 @@
   }
   function cartCompute() {
     const c = cart();
-    const all = activeRulesFor(c.storeId, Core.todayStr());
+    const all = activeRulesFor(c.storeId, c.date || Core.todayStr());
     const disabled = c.disabled || [];
     const rules = all.filter(r => !disabled.includes(r.id));
-    const res = Core.computePromos(c.lines.map(l => { const it = itemById(l.itemId) || {}; return { itemId: l.itemId, qty: l.qty, price: l.price, brand: it.brand || '', name: it.name || '' }; }), rules, roundingMode());
+    const res = Core.computePromos(c.lines.map(l => { const it = itemById(l.itemId) || {}; return { itemId: l.itemId, qty: l.qty, price: l.price, brand: it.brand || '', name: it.name || '', category: it.category || '', sub: it.subcategory || '' }; }), rules, roundingMode());
     return { c, all, rules, res, disabled };
   }
   function ruleLabel(r) {
@@ -489,6 +528,7 @@
     const missing = c.lines.filter(l => l.price === null || l.price === undefined || l.price === '' || !(Number(l.price) >= 0)).length;
     let h = '<h1>購物車</h1><label>結帳賣場</label><select id="cartStore"><option value="">請選擇賣場</option>' +
       S.stores.map(s => '<option value="' + esc(s.id) + '"' + (s.id === c.storeId ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') + '</select>' +
+      '<label>購物日期（預設今天，可改成過去日期補記）</label><input type="date" id="cartDate" value="' + esc(c.date || Core.todayStr()) + '" max="' + esc(Core.todayStr()) + '">' +
       (c.storeId === OTHER_ID ? '<label>實際購買處（備註，選填）</label><input id="cartPlace" value="' + esc(c.place || '') + '" placeholder="例如：某某超市">' : '');
     if (!c.lines.length) return h + '<div class="card sub" style="margin-top:12px">購物車是空的。到商品頁按右下角的購物車鈕加入。</div>';
 
@@ -513,13 +553,23 @@
 
     // 本店與購物車有關的特價（可逐條關閉，以收銀實際為準）
     const relevant = all.filter(r => r.type === 'threshold' || (r.type === 'brand' && c.lines.some(l => Core.brandMatch(r.params, itemById(l.itemId) || {}))) || r.itemIds.some(id => c.lines.some(l => l.itemId === id)));
+    const progress = r => {
+      if (r.type === 'brand') {
+        let u = 0, cost = 0;
+        c.lines.forEach(l => { const it = itemById(l.itemId) || {}; if (Core.brandMatch(r.params, { brand: it.brand, name: it.name, category: it.category, sub: it.subcategory })) { u += Number(l.qty) || 0; cost += (Number(l.qty) || 0) * (Number(l.price) || 0); } });
+        return r.params.mode === 'amount' ? '符合商品合計 ' + fmt(cost) + ' / 門檻 ' + fmt(r.params.threshold) : '符合商品已 ' + u + ' / ' + r.params.n + ' 件';
+      }
+      const gi = Core.groupInfo(r.type, r.params, 1);
+      if (gi) { let u = 0; c.lines.forEach(l => { if (r.itemIds.includes(l.itemId)) u += Number(l.qty) || 0; }); return '適用商品已 ' + u + ' / ' + gi.k + ' 件'; }
+      return '';
+    };
     if (c.storeId && relevant.length) {
       h += '<div class="card"><b>本店進行中的特價</b><div class="hint">與實際收銀不符時，可取消勾選該條規則。</div>';
       relevant.forEach(r => {
         const on = !disabled.includes(r.id), used = res.applied.includes(r.id);
         h += '<label class="check" style="margin:8px 0"><input type="checkbox" data-ruletoggle="' + esc(r.id) + '"' + (on ? ' checked' : '') + '> <span>' +
           esc(ruleLabel(r)) + '<span class="sub"> · ' + esc(r.campaignName) + '</span>' +
-          (on ? (used ? '<span class="chip">已套用</span>' : '<span class="chip warn">未達條件</span>') : '<span class="chip warn">已停用</span>') + '</span></label>';
+          (on ? (used ? '<span class="chip">已套用</span>' : '<span class="chip warn">未達條件</span><span class="sub"> ' + esc(progress(r)) + '</span>') : '<span class="chip warn">已停用</span>') + '</span></label>';
       });
       h += '</div>';
     } else if (!c.storeId) {
@@ -563,12 +613,12 @@
     if (!store) { toast('請先選擇結帳賣場'); return; }
     if (c.lines.some(l => l.price === null || l.price === undefined || l.price === '' || !(Number(l.price) >= 0))) { toast('還有商品沒有輸入價格'); return; }
     const mode = roundingMode();
-    const now = new Date(), date = Core.todayStr(now);
+    const now = new Date(), date = c.date || Core.todayStr(now);
     const ptOn = !!(store.points && store.points.on);
     const pc = Core.pointsCalc(ptOn ? store.points : null, res.total, ptOn && c.usePoints);
     const label = id => { const r = all.find(x => x.id === id); return r ? ruleLabel(r) : '特價'; };
     const rec = {
-      id: Core.uid(), date, time: now.toISOString(), storeId: store.id, storeName: store.name,
+      id: Core.uid(), date, time: new Date(date + 'T' + now.toTimeString().slice(0, 8)).toISOString(), storeId: store.id, storeName: store.name,
       payMethod: $('#payMethod').value, rounding: mode, total: pc.paid, qtyCount: res.qtyCount,
       rawTotal: res.rawSum, savings: res.savings + pc.amt, pointsUsed: pc.use, pointsAmt: pc.amt, pointsEarned: ptOn ? pc.earn : 0, place: store.id === OTHER_ID ? (c.place || '') : '',
       threshold: res.threshold ? { label: label(res.threshold.ruleId), amount: res.threshold.amount } : null,
@@ -620,7 +670,9 @@
     });
     h += '</table>';
     if (r.savings > 0.005 || r.threshold || r.pointsUsed || r.pointsEarned) {
+      const promoOnly = Math.max(0, (r.savings || 0) - (r.pointsAmt || 0) - (r.threshold ? r.threshold.amount : 0));
       h += '<table class="tbl" style="margin-top:6px"><tr><td>原價合計</td><td class="r">' + fmt(r.rawTotal) + '</td></tr>' +
+        (promoOnly > 0.005 ? '<tr><td>特價折扣</td><td class="r">−' + fmt(promoOnly) + '</td></tr>' : '') +
         (r.threshold ? '<tr><td>滿額折抵（' + esc(r.threshold.label) + '）</td><td class="r">−' + fmt(r.threshold.amount) + '</td></tr>' : '') +
         (r.pointsUsed ? '<tr><td>點數折抵（' + esc(r.pointsUsed) + ' 點）</td><td class="r">−' + fmt(r.pointsAmt) + '</td></tr>' : '') +
         (r.pointsEarned ? '<tr><td>獲得點數</td><td class="r">' + esc(r.pointsEarned) + ' 點</td></tr>' : '') + '</table>';
@@ -629,9 +681,68 @@
       (r.savings > 0.005 ? '<div class="sub">本次省下約 ' + fmt(r.savings) + '</div>' : '') +
       '<div class="sub">' + esc(r.payMethod || '') + ' · ' + esc(Core.ROUNDING_MODES[r.rounding] || '') + ' · 紀錄編號 ' + esc(r.id) + '</div></div>' +
       '<div class="btns"><button data-act="copyLink" data-id="' + esc(r.id) + '">複製這筆明細的連結</button>' +
-      (readOnly() ? '' : '<button class="danger" data-act="delRecord" data-id="' + esc(r.id) + '">刪除紀錄</button>') + '</div>' +
+      (readOnly() ? '' : '<a class="btn" href="#/record/' + esc(r.id) + '/edit">編輯紀錄</a><button class="danger" data-act="delRecord" data-id="' + esc(r.id) + '">刪除紀錄</button>') + '</div>' +
       '<div class="hint">連結可貼到個人記事本，之後點開就能回到這筆明細。</div>';
     return h;
+  }
+
+  function viewRecordEdit(id) {
+    const r = S.records.find(x => x.id === id);
+    if (!r) return '<div class="card">找不到這筆紀錄。<div class="btns"><a class="btn" href="#/records">回紀錄</a></div></div>';
+    if (readOnly()) return '<div class="card">唯讀模式無法編輯。</div>';
+    const cur = r.storeId;
+    const manualD = Math.max(0, (r.rawTotal || 0) - (r.total || 0) - (r.pointsAmt || 0));
+    let h = '<h1>編輯紀錄</h1><form class="card" data-form="recedit" data-id="' + esc(r.id) + '">' +
+      '<label>購物日期</label><input type="date" name="date" required value="' + esc(r.date) + '">' +
+      '<label>賣場</label><select name="storeId">' + S.stores.map(x => '<option value="' + esc(x.id) + '"' + (x.id === cur ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select>' +
+      '<label>付款方式</label><select name="payMethod">' + PAYS.map(x => '<option' + (x === r.payMethod ? ' selected' : '') + '>' + esc(x) + '</option>').join('') + '</select>' +
+      '<table class="tbl" style="margin-top:10px"><tr><th>商品</th><th>數量</th><th>單價</th><th>刪</th></tr>';
+    (r.lines || []).forEach((l, i) => {
+      h += '<tr><td>' + esc(l.name) + '</td><td><input name="q' + i + '" type="number" inputmode="numeric" min="0" step="1" value="' + esc(l.qty) + '" style="width:64px"></td>' +
+        '<td><input name="p' + i + '" type="number" inputmode="decimal" min="0" step="any" value="' + esc(l.price) + '" style="width:84px"></td>' +
+        '<td><input type="checkbox" name="d' + i + '"></td></tr>';
+    });
+    h += '</table><label>折扣金額</label>' +
+      '<label class="check"><input type="radio" name="dmode" value="auto" checked> 自動重算（依該日期該賣場的特價規則）</label>' +
+      '<label class="check"><input type="radio" name="dmode" value="manual"> 手動輸入（以收銀明細為準）</label>' +
+      '<input name="dman" type="number" inputmode="decimal" min="0" step="any" value="' + esc(Math.round(manualD * 100) / 100) + '" placeholder="折扣合計（元）">' +
+      (r.pointsUsed ? '<div class="hint">點數折抵 ' + esc(r.pointsUsed) + ' 點（' + fmt(r.pointsAmt) + '）維持不變；賣場點數餘額不會因編輯而改動。</div>' : '') +
+      '<div class="btns"><button class="primary">儲存修改</button><a class="btn" href="#/record/' + esc(r.id) + '">取消</a></div></form>';
+    return h;
+  }
+  async function saveRecordEdit(f) {
+    const id = f.dataset.id, r = S.records.find(x => x.id === id);
+    if (!r) return;
+    const fd = new FormData(f);
+    const date = fd.get('date'), store = storeById(fd.get('storeId'));
+    if (!date || !store) { toast('請選擇日期與賣場'); return; }
+    const lines = [];
+    (r.lines || []).forEach((l, i) => {
+      const q = Number(fd.get('q' + i)), pr = Number(fd.get('p' + i));
+      if (fd.get('d' + i) || !(q > 0)) return;
+      if (!(pr >= 0) || fd.get('p' + i) === '') return;
+      lines.push(Object.assign({}, l, { qty: q, price: pr }));
+    });
+    if (!lines.length) { toast('至少要保留一個商品；要整筆刪除請回明細頁按「刪除紀錄」'); return; }
+    const all = activeRulesFor(store.id, date);
+    const mode = store.rounding || 'line-round';
+    const res = Core.computePromos(lines.map(l => { const it = itemById(l.itemId) || {}; return { itemId: l.itemId, qty: l.qty, price: l.price, brand: it.brand || '', name: it.name || l.name || '', category: it.category || '', sub: it.subcategory || '' }; }), all, mode);
+    const label = rid => { const x = all.find(y => y.id === rid); return x ? ruleLabel(x) : '特價'; };
+    const pAmt = Number(r.pointsAmt) || 0;
+    const rec = Object.assign({}, r, { date, storeId: store.id, storeName: store.name, payMethod: fd.get('payMethod'), rounding: mode, qtyCount: lines.reduce((s, l) => s + l.qty, 0), edited: Date.now() });
+    rec.time = new Date(date + 'T' + (r.time ? new Date(r.time).toTimeString().slice(0, 8) : '12:00:00')).toISOString();
+    if (fd.get('dmode') === 'manual') {
+      const D = Math.max(0, Number(fd.get('dman')) || 0);
+      const raw = lines.reduce((s, l) => s + l.qty * l.price, 0);
+      rec.rawTotal = raw; rec.total = Math.max(0, raw - D - pAmt); rec.savings = D + pAmt; rec.threshold = null;
+      rec.lines = lines.map(l => Object.assign({}, l, { sub: l.qty * l.price, disc: 0, promos: [] }));
+    } else {
+      rec.rawTotal = res.rawSum; rec.total = Math.max(0, res.total - pAmt); rec.savings = res.savings + pAmt;
+      rec.threshold = res.threshold ? { label: label(res.threshold.ruleId), amount: res.threshold.amount } : null;
+      rec.lines = lines.map((l, i) => { const L = res.lines[i]; return Object.assign({}, l, { sub: L.sub, disc: Math.max(0, L.raw - L.net), promos: L.promos.map(p => label(p.ruleId)) }); });
+    }
+    await save('records', rec);
+    toast('已更新紀錄'); go('#/record/' + id);
   }
 
   /* ---------- 特價 ---------- */
@@ -722,11 +833,25 @@
       S.items.forEach(i => { const b = String(i.brand || '').trim(); if (b) cnt[b] = (cnt[b] || 0) + 1; });
       const names = Object.keys(cnt).sort((a, b) => a.localeCompare(b));
       (p.brands || []).forEach(b => { if (!cnt[b]) names.push(b); });
-      return '<label>適用品牌／廠商（可複選，來自商品的品牌欄）</label><div class="pick">' +
+      const csel = new Set((p.cats || []).map(x => String(x).toLowerCase()));
+      const ccnt = {};
+      S.items.forEach(i => { if (i.category) { ccnt[i.category] = (ccnt[i.category] || 0) + 1; if (i.subcategory) { const k = i.category + '/' + i.subcategory; ccnt[k] = (ccnt[k] || 0) + 1; } } });
+      const copts = [];
+      catTree().forEach(c => { copts.push(c.name); (c.subs || []).forEach(x => copts.push(c.name + '/' + x)); });
+      (p.cats || []).forEach(x => { if (!copts.includes(x)) copts.push(x); });
+      const amount = p.mode === 'amount';
+      return '<div class="hint">適用商品：下面「品牌」「分類」「關鍵字」任一符合就算（可只填其中一種）。</div>' +
+        '<label>適用品牌／廠商（可複選）</label><div class="pick">' +
         (names.length ? names.map(b => '<label class="check"><input type="checkbox" name="brand_b" value="' + esc(b) + '"' + (sel.has(b.toLowerCase()) ? ' checked' : '') + '> <span>' + esc(b) + '<span class="sub"> ' + (cnt[b] || 0) + ' 件商品</span></span></label>').join('') : '<div class="sub">商品庫還沒有填品牌的商品。</div>') + '</div>' +
-        '<label>名稱關鍵字（選填，商品名稱含此字才算；例如系列名）</label><input name="brand_keyword" value="' + esc(p.keyword || '') + '" placeholder="留空＝該品牌全部商品">' +
-        '<div class="grid2">' + numField('brand_n', '任選幾件', p.n || 3, 1, 1) + numField('brand_off', '現折（元）', p.off, 0) + '</div>' +
-        '<div class="hint">湊滿 N 件折一次，買 2N 件折兩次；可與單件折扣、買送等其他折扣疊加。</div>';
+        '<label>適用商品分類（可複選；主類別／次類別）</label><div class="pick">' +
+        (copts.length ? copts.map(c => '<label class="check"><input type="checkbox" name="brand_c" value="' + esc(c) + '"' + (csel.has(c.toLowerCase()) ? ' checked' : '') + '> <span>' + esc(c.replace('/', '／')) + '<span class="sub"> ' + (ccnt[c] || 0) + ' 件商品</span></span></label>').join('') : '<div class="sub">尚未設定分類。</div>') + '</div>' +
+        '<label>名稱關鍵字（選填；商品名稱或品牌含此字就算，例如系列名）</label><input name="brand_keyword" value="' + esc(p.keyword || '') + '" placeholder="例如：洗髮精">' +
+        '<label>折扣方式</label><select name="brand_mode" data-brandmode><option value="count"' + (!amount ? ' selected' : '') + '>任選 N 件，現折 $X</option><option value="amount"' + (amount ? ' selected' : '') + '>滿額 $T，現折 $X</option></select>' +
+        '<div data-bm="count"' + (amount ? ' hidden' : '') + '><div class="grid2">' + numField('brand_n', '任選幾件', p.n || 3, 1, 1) + numField('brand_off', '現折（元）', amount ? '' : p.off, 0) + '</div>' +
+        '<div class="hint">湊滿 N 件折一次，買 2N 件折兩次。</div></div>' +
+        '<div data-bm="amount"' + (!amount ? ' hidden' : '') + '><div class="grid2">' + numField('brand_threshold', '滿額門檻（元）', p.threshold, 0) + numField('brand_off2', '現折（元）', amount ? p.off : '', 0) + '</div>' +
+        '<label class="check"><input type="checkbox" name="brand_repeat"' + (p.repeat ? ' checked' : '') + '> 每滿門檻就累計折抵</label></div>' +
+        '<div class="hint">可與單件折扣、買送等其他折扣疊加。</div>';
     }
     if (type === 'threshold') return '<div class="grid2">' + numField('threshold_threshold', '滿額門檻（元）', p.threshold, 0) + numField('threshold_amount', '折抵金額（元）', p.amount, 0) +
       '</div><label class="check"><input type="checkbox" name="threshold_repeat"' + (p.repeat ? ' checked' : '') + '> 每滿門檻就累計折抵</label>';
@@ -739,7 +864,11 @@
     if (type === 'nth') return { n: num(g('n')), zhe: num(g('zhe')) };
     if (type === 'bundle') return { n: num(g('n')), total: num(g('total')) };
     if (type === 'unitoff') return { mode: g('mode') === 'zhe' ? 'zhe' : 'amount', value: num(g('value')) };
-    if (type === 'brand') return { brands: fd.getAll('brand_b').map(x => String(x)), keyword: String(g('keyword') || '').trim(), n: num(g('n')), off: num(g('off')) };
+    if (type === 'brand') {
+      const mode = fd.get('brand_mode') === 'amount' ? 'amount' : 'count';
+      const base = { brands: fd.getAll('brand_b').map(x => String(x)), cats: fd.getAll('brand_c').map(x => String(x)), keyword: String(g('keyword') || '').trim(), mode };
+      return mode === 'amount' ? Object.assign(base, { threshold: num(g('threshold')), off: num(g('off2')), repeat: !!fd.get('brand_repeat') }) : Object.assign(base, { n: num(g('n')), off: num(g('off')) });
+    }
     if (type === 'threshold') return { threshold: num(g('threshold')), amount: num(g('amount')), repeat: !!g('repeat') };
     return {};
   }
@@ -749,7 +878,7 @@
     if (type === 'nth') return int(p.n) && p.n >= 2 && Number.isFinite(p.zhe) && p.zhe >= 0 ? '' : '第 N 件要 2 以上，且要填折數';
     if (type === 'bundle') return int(p.n) && p.n >= 2 && Number.isFinite(p.total) && p.total >= 0 ? '' : '件數要 2 以上，且要填組合價';
     if (type === 'unitoff') return Number.isFinite(p.value) && p.value > 0 ? '' : '請填折扣值';
-    if (type === 'brand') return !(p.brands && p.brands.length) && !p.keyword ? '請至少選一個品牌，或填名稱關鍵字' : (int(p.n) && p.n >= 1 && p.off > 0 ? '' : '任選件數要是 1 以上整數，且要填現折金額');
+    if (type === 'brand') return !(p.brands && p.brands.length) && !(p.cats && p.cats.length) && !p.keyword ? '請至少選一個品牌或分類，或填名稱關鍵字' : (p.mode === 'amount' ? (p.threshold > 0 && p.off > 0 ? '' : '請填滿額門檻與現折金額') : (Number.isInteger(p.n) && p.n >= 1 && p.off > 0 ? '' : '任選件數要是 1 以上整數，且要填現折金額'));
     if (type === 'threshold') return p.threshold > 0 && p.amount > 0 ? '' : '請填滿額門檻與折抵金額';
     return '請選擇特價型態';
   }
@@ -868,8 +997,8 @@ function ptFields(s) {
       Object.keys(Core.ROUNDING_MODES).map(k => '<option value="' + k + '">' + esc(Core.ROUNDING_MODES[k]) + '</option>').join('') + '</select></div></div>' +
       '<label>搜尋網址範本</label><input name="template" placeholder="https://…?q={q}">' + ptFields(null) + '<div class="btns"><button class="primary">新增</button></div></form>';
 
-    h += '<h2>分類與 BigGo</h2><form class="card" data-form="misc"><label>商品分類（一行一個）</label><textarea name="cats">' +
-      esc((S.settings.categories || []).join('\n')) + '</textarea><label>BigGo 搜尋網址範本</label><input name="bigGo" value="' + esc(S.settings.bigGoTemplate || '') + '">' +
+    h += '<h2>分類、單位與 BigGo</h2><form class="card" data-form="misc"><label>商品分類（一行一個主類別；次類別用「：」接在後面，多個次類別用「、」分開）</label><textarea name="cats" placeholder="日用品：衛生紙、洗髮精、沐浴乳">' +
+      esc(catTreeToText()) + '</textarea><label>商品單位（一行一個，可自訂，例如 100張、6入）</label><textarea name="units">' + esc(unitList().join('\n')) + '</textarea><label>BigGo 搜尋網址範本</label><input name="bigGo" value="' + esc(S.settings.bigGoTemplate || '') + '">' +
       '<div class="btns"><button class="primary">儲存</button></div></form>';
 
     h += '<h2>關於</h2><div class="card"><div>版本 ' + VERSION + '</div><div class="sub">資料版本 ' + Core.DATA_VERSION + ' · 商品 ' + S.items.length + ' 筆 · 價格 ' + S.prices.length + ' 筆</div>' +
@@ -1017,7 +1146,8 @@ function ptFields(s) {
       else if (act === 'delRecord') { if (confirm('刪除這筆購物紀錄？')) { await remove('records', id); go('#/records'); } }
       else if (act === 'openSearch') { openSearch(storeById(el.dataset.store)); closeSheet(); }
       else if (act === 'closeSheet') closeSheet();
-      else if (act === 'cat') { homeCat = el.dataset.v || ''; render(); }
+      else if (act === 'cat') { homeCat = el.dataset.v || ''; homeSub = ''; render(); }
+      else if (act === 'subcat') { homeSub = el.dataset.v || ''; render(); }
       else if (act === 'stepItem') stepItem(Number(el.dataset.d));
       else if (act === 'reorder') { reorderMode = !reorderMode; render(); }
       else if (act === 'secMove') {
@@ -1115,7 +1245,7 @@ function ptFields(s) {
         if (barcode && S.items.some(i => i.barcode === barcode && i.id !== id)) { toast('這個條碼已經有商品了'); return; }
         const old = id ? itemById(id) : null;
         const it = Object.assign({}, old || { id: Core.uid(), createdAt: Date.now() }, {
-          barcode, name, brand: String(fd.get('brand') || '').trim(), category: fd.get('category') || '',
+          barcode, name, brand: String(fd.get('brand') || '').trim(), category: fd.get('category') || '', subcategory: fd.get('category') ? (fd.get('subcategory') || '') : '',
           size: fd.get('size') === '' ? '' : Number(fd.get('size')), unit: fd.get('unit'),
           packQty: Math.max(1, Number(fd.get('packQty')) || 1), note: String(fd.get('note') || '').trim(), updatedAt: Date.now()
         });
@@ -1171,11 +1301,15 @@ function ptFields(s) {
         toast('已儲存檔期');
         go(old ? '#/promos' : '#/rule/new?campaign=' + camp.id);
       }
+      else if (kind === 'recedit') await saveRecordEdit(f);
       else if (kind === 'misc') {
-        const cats = String(fd.get('cats') || '').split('\n').map(s => s.trim()).filter(Boolean);
+        const tree = parseCatTree(fd.get('cats'));
+        const units = String(fd.get('units') || '').split('\n').map(s => s.trim()).filter(Boolean);
+        await setSetting('units', units.length ? units : UNITS.slice());
         const big = String(fd.get('bigGo') || '').trim();
         if (big && !Core.isHttpUrl(big.split('{q}').join('x'))) { toast('BigGo 網址範本必須以 http 或 https 開頭'); return; }
-        await setSetting('categories', cats.length ? cats : Core.DEFAULT_CATEGORIES.slice());
+        await setSetting('catTree', tree.length ? tree : Core.DEFAULT_CATEGORIES.map(n => ({ name: n, subs: [] })));
+        await setSetting('categories', (tree.length ? tree.map(c => c.name) : Core.DEFAULT_CATEGORIES.slice()));
         await setSetting('bigGoTemplate', big || Core.BIGGO_TEMPLATE);
         toast('已儲存'); render();
       }
@@ -1229,9 +1363,18 @@ function ptFields(s) {
       else if (t.matches && t.matches('form[data-form=price] select[name=storeId]')) {
         const w = t.closest('form').querySelector('[data-otherwrap]'); if (w) w.hidden = t.value !== OTHER_ID;
       }
+      else if (t.matches && t.matches('select[data-catsel]')) {
+        const sub = t.closest('form').querySelector('select[name=subcategory]');
+        const n = catTree().find(x => x.name === t.value);
+        sub.innerHTML = '<option value="">（無）</option>' + ((n && n.subs) || []).map(x => '<option>' + esc(x) + '</option>').join('');
+      }
+      else if (t.id === 'cartDate') { const c = cart(); c.date = t.value || Core.todayStr(); await setSetting('cart', c); render(); }
       else if (t.id === 'cartPlace') { const c = cart(); c.place = t.value; await setSetting('cart', c); }
       else if (t.matches && t.matches('[data-campsel]')) {
         t.closest('form').querySelector('[data-newcamp]').hidden = t.value !== '__new';
+      }
+      else if (t.matches && t.matches('[data-brandmode]')) {
+        t.closest('form').querySelectorAll('[data-bm]').forEach(e => { e.hidden = e.dataset.bm !== t.value; });
       }
       else if (t.matches && t.matches('[data-typesel]')) {
         const f = t.closest('form');

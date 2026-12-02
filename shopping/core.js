@@ -73,7 +73,7 @@
     if (base === 'ml' || base === 'g') {
       return { value: price / total * 100, label: '每 100' + base, per: '100' + base };
     }
-    return { value: price / total, label: '每' + (unit || '單位'), per: '1' + (unit || '單位') };
+    return { value: price / total, label: '每' + (unit || '單位'), per: /^\d/.test(unit) ? unit : '1' + (unit || '單位') };
   }
 
   // 購物車：lines = [{price, qty}]
@@ -255,8 +255,11 @@
     if (type === 'bundle') return p.n + '件 $' + p.total;
     if (type === 'unitoff') return p.mode === 'zhe' ? '每件' + Number(p.value) + '折' : '每件折 $' + p.value;
     if (type === 'brand') {
-      const who = (p.brands || []).join('、') + ((p.brands || []).length && p.keyword ? '・' : '') + (p.keyword ? '含「' + p.keyword + '」' : '');
-      return '買' + (who || '指定品牌') + '，任選' + p.n + '件現折 $' + p.off;
+      const parts = [].concat(p.brands || [], p.cats || []);
+      if (p.keyword) parts.push('含「' + p.keyword + '」');
+      const who = parts.join('、') || '指定商品';
+      if (p.mode === 'amount') return '買' + who + '，滿 $' + p.threshold + ' 現折 $' + p.off + (p.repeat ? '（每滿累計）' : '');
+      return '買' + who + '，任選' + p.n + '件現折 $' + p.off;
     }
     if (type === 'threshold') return '滿 $' + p.threshold + ' 折 $' + p.amount + (p.repeat ? '（每滿累計）' : '');
     return String(type);
@@ -336,14 +339,19 @@
   // 品牌規則是否適用於某商品行（line: {brand, name}）
   function brandMatch(p, line) {
     p = p || {};
-    const brands = (p.brands || []).map(x => String(x).trim().toLowerCase()).filter(Boolean);
-    const kw = String(p.keyword || '').trim().toLowerCase();
-    if (!brands.length && !kw) return false;
-    const b = String(line.brand || '').trim().toLowerCase();
-    const nm = String(line.name || '').toLowerCase();
-    if (brands.length && !brands.includes(b)) return false;
-    if (kw && !(nm.includes(kw) || b.includes(kw))) return false;
-    return true;
+    const norm = x => String(x || '').trim().toLowerCase();
+    const brands = (p.brands || []).map(norm).filter(Boolean);
+    const cats = (p.cats || []).map(norm).filter(Boolean);
+    const kw = norm(p.keyword);
+    if (!brands.length && !cats.length && !kw) return false;
+    // 品牌、分類、關鍵字三者任一符合即適用（OR）
+    if (brands.length && brands.includes(norm(line.brand))) return true;
+    if (cats.length) {
+      const c = norm(line.category), sc = norm(line.sub);
+      if (cats.includes(c) || (sc && cats.includes(c + '/' + sc))) return true;
+    }
+    if (kw && (norm(line.name).includes(kw) || norm(line.brand).includes(kw))) return true;
+    return false;
   }
 
   // 會員點數：pts = {earnPer, redeemPer, round, balance}；total = 折扣後、點數折抵前的金額
@@ -423,11 +431,27 @@
     // 2b. 品牌／廠商規則：可與上面各種折扣疊加；各品牌規則之間，同一件商品只算一次
     const brandRem = qty.slice();
     rules.filter(r => r.type === 'brand').forEach(r => {
-      const n = Math.floor(Number(r.params.n)), off = Number(r.params.off);
-      if (!(n >= 1) || !(off > 0)) return;
+      const amountMode = r.params.mode === 'amount';
+      const n = Math.floor(Number(r.params.n)), off = Number(r.params.off), thr = Number(r.params.threshold);
+      if (!(off > 0) || (amountMode ? !(thr > 0) : !(n >= 1))) return;
       const idxs = [];
       lines.forEach((l, i) => { if (hasPrice[i] && brandRem[i] > 0 && brandMatch(r.params, l)) idxs.push(i); });
       const units = idxs.reduce((s, i) => s + brandRem[i], 0);
+      if (amountMode) {
+        const cost = idxs.reduce((s, i) => s + brandRem[i] * unitPrice[i], 0);
+        let g = r.params.repeat ? Math.floor(cost / thr + 1e-9) : (cost >= thr - 1e-9 ? 1 : 0);
+        if (Number(r.limit) > 0) g = Math.min(g, Math.floor(Number(r.limit)));
+        if (g < 1) return;
+        const d = Math.min(g * off, cost), share = [];
+        idxs.forEach(i => {
+          const amt = d * (brandRem[i] * unitPrice[i]) / (cost || 1);
+          brandRem[i] = 0; best.disc[i] += amt;
+          if (amt > 1e-9) { promos[i].push({ ruleId: r.id, amount: amt }); share.push([i, amt]); }
+        });
+        applied.add(r.id); promoDiscount += d;
+        best.notes.push({ ruleId: r.id, units, groups: g, discount: d, lines: share });
+        return;
+      }
       let g = Math.floor(units / n);
       if (Number(r.limit) > 0) g = Math.min(g, Math.floor(Number(r.limit)));
       if (g < 1) return;
