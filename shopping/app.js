@@ -3,8 +3,9 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.5.0';
+  const VERSION = '0.6.0';
   const CHANGELOG = [
+    ['0.6.0', '2026-12-03', '特價頁取消檔期，賣場與期間直接填在每條規則；特價可依主／次類別篩選，並可依賣場、商品名稱、新增日期排序；單位如100張的規格顯示修正（4 × 100張）'],
     ['0.5.0', '2026-12-02', '品牌特價可用品牌／分類／關鍵字（任一符合）且可設滿額現折；購物車可選購物日期並顯示湊件進度；購物紀錄可編輯（折扣可重算或手動覆蓋）；單位可自訂（如 100張）；商品分類分主類／次類'],
     ['0.4.0', '2026-12-01', '浮動查價鈕改放大鏡圖示；單價兩行對齊；新增「依品牌／廠商」特價（可複選品牌＋名稱關鍵字、可與其他折扣疊加）；賣場會員點數（回饋、折抵、餘額）；單位新增「張」'],
     ['0.3.0', '2026-11-13', '商品編輯頁浮動查價鈕（長按換賣場）；賣場連結收合；編輯／刪除鈕移到頁首；單價改上下兩行；N件$X 單件價可留空；新增「其他賣場」與實際購買處'],
@@ -111,6 +112,22 @@
       if (!S.stores.some(x => x.id === OTHER_ID)) await save('stores', { id: OTHER_ID, name: '其他賣場', kind: 'physical', template: '', rounding: 'line-round' });
       await setSetting('otherSeeded', true);
     }
+    if (!S.settings.campSplit) {
+      // 取消「檔期」概念：同一檔期下有多條規則時，每條規則各自一份賣場與期間
+      const seen = new Set();
+      for (const r of S.promoRules.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
+        if (!r.campaignId) continue;
+        if (seen.has(r.campaignId)) {
+          const c = S.promoCampaigns.find(x => x.id === r.campaignId);
+          if (c) {
+            const nc = Object.assign({}, c, { id: Core.uid() });
+            await save('promoCampaigns', nc);
+            await save('promoRules', Object.assign({}, r, { campaignId: nc.id }));
+          }
+        } else seen.add(r.campaignId);
+      }
+      await setSetting('campSplit', true);
+    }
     if (!S.settings.categories) await setSetting('categories', Core.DEFAULT_CATEGORIES.slice());
     if (!S.settings.backupDays) await setSetting('backupDays', 14);
     if (!S.settings.bigGoTemplate) await setSetting('bigGoTemplate', Core.BIGGO_TEMPLATE);
@@ -132,7 +149,7 @@
   const readOnly = () => !!S.settings.readOnly;
   function specText(i) {
     if (!(Number(i.size) > 0)) return '';
-    return i.size + (i.unit || '') + (Number(i.packQty) > 1 ? ' × ' + i.packQty : '');
+    return i.size + (/^\d/.test(i.unit || '') ? ' × ' : '') + (i.unit || '') + (Number(i.packQty) > 1 ? ' × ' + i.packQty : '');
   }
   function latestPrice(itemId, storeId) {
     const ps = pricesOf(itemId).filter(p => p.storeId === storeId).sort(byDateDesc);
@@ -760,57 +777,56 @@
     return names + (list.length > 3 ? ' 等 ' + list.length + ' 項' : '');
   }
 
+  let promoCat = '', promoSub = '', promoSort = 'store';
+  function ruleItemsAll(r) {
+    if (r.type === 'threshold') return [];
+    if (r.type === 'brand') return S.items.filter(i => Core.brandMatch(r.params, { brand: i.brand, name: i.name, category: i.category, sub: i.subcategory }));
+    return ruleItems(r.id);
+  }
   function viewPromos() {
     const ro = readOnly(), today = Core.todayStr();
-    const st = c => Core.campaignStatus(c, today);
-    let h = '<h1>特價</h1><div class="btns">' +
-      '<button class="' + (promoView === 'store' ? 'primary' : '') + '" data-act="promoView" data-v="store">依賣場檔期</button>' +
-      '<button class="' + (promoView === 'item' ? 'primary' : '') + '" data-act="promoView" data-v="item">依商品</button></div>';
-    if (!ro) h += '<div class="btns"><a class="btn" href="#/campaign/new">＋ 新增檔期</a><a class="btn" href="#/rule/new">＋ 新增特價規則</a></div>';
-
-    if (promoView === 'store') {
-      const camps = S.promoCampaigns.slice().sort((a, b) =>
-        STATUS_ORDER[st(a)] - STATUS_ORDER[st(b)] || storeName(a.storeId).localeCompare(storeName(b.storeId)) || (b.start || '').localeCompare(a.start || ''));
-      if (!camps.length) return h + '<div class="card sub">還沒有特價檔期。先「新增檔期」（例如：全聯 11 月第二週），再加入規則與適用商品。</div>';
-      camps.forEach(c => {
-        const rules = S.promoRules.filter(r => r.campaignId === c.id);
-        h += '<div class="card"><div class="row" style="border:0;padding:0;margin:0"><div class="grow"><b>' + esc(c.name) + '</b>' + statusChip(st(c)) +
-          '<div class="sub">' + esc(storeName(c.storeId)) + ' · ' + esc(periodText(c)) + '</div>' + (c.note ? '<div class="sub">' + esc(c.note) + '</div>' : '') + '</div>' +
-          (ro ? '' : '<a class="btn small" href="#/campaign/' + esc(c.id) + '">編輯檔期</a>') + '</div>';
-        if (!rules.length) h += '<div class="sub" style="margin-top:8px">尚無規則。</div>';
-        rules.forEach(r => {
-          const items = ruleItems(r.id);
-          h += '<div class="row" style="margin:8px 0 0"><div class="grow"><b>' + esc(ruleDesc(r)) + '</b><div class="sub">' +
-            (r.type === 'threshold' ? '整張購物車' : esc(itemNamesText(items)) || '（沒有適用商品）') + '</div></div>' +
-            (ro ? '' : '<a class="btn small" href="#/rule/' + esc(r.id) + '">編輯</a>') + '</div>';
-        });
-        if (!ro) h += '<div class="btns"><a class="btn small" href="#/rule/new?campaign=' + esc(c.id) + '">＋ 新增規則</a></div>';
-        h += '</div>';
-      });
-      return h;
+    let h = '<h1>特價</h1>';
+    if (!ro) h += '<div class="btns"><a class="btn" href="#/rule/new">＋ 新增特價規則</a></div>';
+    const rows = S.promoRules.map(r => ({ r, c: S.promoCampaigns.find(c => c.id === r.campaignId), items: ruleItemsAll(r) })).filter(x => x.c);
+    if (!rows.length) return h + '<div class="card sub">還沒有特價規則。按「新增特價規則」，填賣場、期間、適用商品或品牌／分類。</div>';
+    h += '<input id="promoSearch" type="search" placeholder="搜尋商品、品牌或規則" value="' + esc(promoQuery) + '" autocomplete="off">';
+    // 分類篩選
+    const mains = catTree().map(c => c.name);
+    h += '<div class="chips"><button class="chipbtn' + (!promoCat ? ' on' : '') + '" data-act="pcat" data-v="">全部</button>' +
+      mains.map(m => '<button class="chipbtn' + (promoCat === m ? ' on' : '') + '" data-act="pcat" data-v="' + esc(m) + '">' + esc(m) + '</button>').join('') + '</div>';
+    const node = promoCat ? catTree().find(c => c.name === promoCat) : null;
+    if (node && node.subs && node.subs.length) {
+      h += '<div class="chips"><button class="chipbtn' + (!promoSub ? ' on' : '') + '" data-act="psub" data-v="">全部' + esc(promoCat) + '</button>' +
+        node.subs.map(x => '<button class="chipbtn' + (promoSub === x ? ' on' : '') + '" data-act="psub" data-v="' + esc(x) + '">' + esc(x) + '</button>').join('') + '</div>';
     }
-
-    // 依商品
-    h += '<input id="promoSearch" type="search" placeholder="搜尋有特價的商品" value="' + esc(promoQuery) + '" autocomplete="off">';
+    h += '<div class="chips">' + [['store', '依賣場'], ['name', '依商品名稱'], ['new', '依新增日期（近→遠）']].map(x =>
+      '<button class="chipbtn' + (promoSort === x[0] ? ' on' : '') + '" data-act="psort" data-v="' + x[0] + '">' + x[1] + '</button>').join('') + '</div>';
     const q = promoQuery.trim().toLowerCase();
-    const rows = [];
-    S.items.forEach(it => {
-      if (q && !String(it.name + ' ' + (it.brand || '')).toLowerCase().includes(q)) return;
-      const rs = S.promoRules.filter(r => S.promoItems.some(x => x.ruleId === r.id && x.itemId === it.id))
-        .map(r => ({ r, c: S.promoCampaigns.find(c => c.id === r.campaignId) })).filter(x => x.c);
-      if (rs.length) rows.push({ it, rs });
-    });
-    if (!rows.length) return h + '<div class="card sub" style="margin-top:10px">沒有符合的商品特價。</div>';
-    rows.sort((a, b) => a.it.name.localeCompare(b.it.name));
-    rows.forEach(x => {
-      h += '<div class="card"><a href="#/item/' + esc(x.it.id) + '"><b>' + esc(x.it.name) + '</b></a><span class="sub"> ' + esc(specText(x.it)) + '</span>';
-      x.rs.sort((a, b) => STATUS_ORDER[st(a.c)] - STATUS_ORDER[st(b.c)]).forEach(y => {
-        h += '<div class="row" style="margin:8px 0 0"><div class="grow"><b>' + esc(ruleDesc(y.r)) + '</b>' + statusChip(st(y.c)) +
-          '<div class="sub">' + esc(storeName(y.c.storeId)) + ' · ' + esc(y.c.name) + ' · ' + esc(periodText(y.c)) + '</div></div>' +
-          (ro ? '' : '<a class="btn small" href="#/rule/' + esc(y.r.id) + '">編輯</a>') + '</div>';
-      });
-      h += '</div>';
-    });
+    const matchCat = x => {
+      if (!promoCat) return true;
+      const key = promoCat + (promoSub ? '/' + promoSub : '');
+      if (x.r.type === 'brand' && (x.r.params.cats || []).some(c => c === key || (!promoSub && c.split('/')[0] === promoCat))) return true;
+      return x.items.some(i => i.category === promoCat && (!promoSub || i.subcategory === promoSub));
+    };
+    const matchQ = x => !q || (ruleDesc(x.r) + ' ' + x.c.name + ' ' + x.items.map(i => i.name + ' ' + (i.brand || '')).join(' ')).toLowerCase().includes(q);
+    let list = rows.filter(x => matchCat(x) && matchQ(x));
+    if (!list.length) return h + '<div class="card sub">沒有符合的特價。</div>';
+    const st = x => Core.campaignStatus(x.c, today);
+    const created = x => x.r.createdAt || Date.parse(x.c.start || '') || 0;
+    const firstName = x => (x.items.map(i => i.name).sort((a, b) => a.localeCompare(b))[0]) || ruleDesc(x.r);
+    const card = x => '<div class="card"><div class="row" style="border:0;padding:0;margin:0"><div class="grow"><b>' + esc(ruleDesc(x.r)) + '</b>' + statusChip(st(x)) +
+      '<div class="sub">' + esc(storeName(x.c.storeId)) + ' · ' + esc(periodText(x.c)) + '</div>' +
+      '<div class="sub">' + (x.r.type === 'threshold' ? '整張購物車' : x.r.type === 'brand' ? '符合 ' + x.items.length + ' 件商品：' + esc(itemNamesText(x.items)) : esc(itemNamesText(x.items)) || '（沒有適用商品）') + '</div></div>' +
+      (ro ? '' : '<a class="btn small" href="#/rule/' + esc(x.r.id) + '">編輯</a>') + '</div></div>';
+    if (promoSort === 'store') {
+      list.sort((a, b) => storeName(a.c.storeId).localeCompare(storeName(b.c.storeId)) || STATUS_ORDER[st(a)] - STATUS_ORDER[st(b)] || created(b) - created(a));
+      let last = null;
+      list.forEach(x => { if (x.c.storeId !== last) { last = x.c.storeId; h += '<h2>' + esc(storeName(x.c.storeId)) + '</h2>'; } h += card(x); });
+    } else {
+      if (promoSort === 'name') list.sort((a, b) => firstName(a).localeCompare(firstName(b)) || created(b) - created(a));
+      else list.sort((a, b) => created(b) - created(a));
+      list.forEach(x => { h += card(x); });
+    }
     return h;
   }
 
@@ -891,9 +907,8 @@
     const preItem = isNew ? params.get('item') : '';
     const preItemObj = preItem ? itemById(preItem) : null;
     const selected = new Set(isNew ? (preItem ? [preItem] : []) : S.promoItems.filter(x => x.ruleId === r.id).map(x => x.itemId));
-    const campId = isNew ? (params.get('campaign') || '') : r.campaignId;
-    const camps = S.promoCampaigns.slice().sort((a, b) => (b.start || '').localeCompare(a.start || ''));
-    const useNew = !campId;
+    const ownCamp = isNew ? null : S.promoCampaigns.find(c => c.id === r.campaignId);
+    const camp = ownCamp ? { storeId: ownCamp.storeId, name: ownCamp.name === Core.describePromo(r.type, r.params) ? '' : ownCamp.name, start: ownCamp.start, end: ownCamp.end } : { storeId: S.settings.lastStore || (S.stores[0] && S.stores[0].id) || '', name: '', start: Core.todayStr(), end: '' };
     const lastStore = S.settings.lastStore || (S.stores[0] && S.stores[0].id) || '';
     const today = Core.todayStr();
     const ret = isNew && preItem ? '#/item/' + preItem : '#/promos';
@@ -902,13 +917,10 @@
 
     let h = '<h1>' + (isNew ? '新增特價規則' : '編輯特價規則') + '</h1><form class="card" data-form="rule" data-id="' + esc(isNew ? '' : r.id) + '">' +
       '<input type="hidden" name="ret" value="' + esc(ret) + '">' +
-      '<label>所屬檔期</label><select name="campaignId" data-campsel>' +
-      camps.map(c => '<option value="' + esc(c.id) + '"' + (c.id === campId ? ' selected' : '') + '>' + esc(storeName(c.storeId) + ' · ' + c.name + '（' + periodText(c) + '）') + '</option>').join('') +
-      '<option value="__new"' + (useNew ? ' selected' : '') + '>＋ 新增檔期…</option></select>' +
-      '<div data-newcamp' + (useNew ? '' : ' hidden') + ' class="subcard"><div class="grid2"><div><label>賣場</label><select name="c_store">' +
-      S.stores.map(s => '<option value="' + esc(s.id) + '"' + (s.id === lastStore ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') + '</select></div>' +
-      '<div><label>檔期名稱</label><input name="c_name" value="' + esc(preItemObj ? preItemObj.name + ' 特價' : '') + '" placeholder="例如：11 月第二週"></div></div>' +
-      '<div class="grid2"><div><label>開始日</label><input name="c_start" type="date" value="' + today + '"></div><div><label>結束日（選填）</label><input name="c_end" type="date"></div></div></div>' +
+      '<div class="grid2"><div><label>賣場</label><select name="c_store">' +
+      S.stores.map(x => '<option value="' + esc(x.id) + '"' + (x.id === camp.storeId ? ' selected' : '') + '>' + esc(x.name) + '</option>').join('') + '</select></div>' +
+      '<div><label>活動名稱（選填）</label><input name="c_name" value="' + esc(camp.name || '') + '" placeholder="不填就用特價內容"></div></div>' +
+      '<div class="grid2"><div><label>開始日</label><input name="c_start" type="date" value="' + esc(camp.start || '') + '"></div><div><label>結束日（選填）</label><input name="c_end" type="date" value="' + esc(camp.end || '') + '"></div></div>' +
       '<label>特價型態</label><select name="type" data-typesel>' +
       RULE_TYPE_ORDER.map(t => '<option value="' + t + '"' + (t === r.type ? ' selected' : '') + '>' + esc(Core.PROMO_TYPES[t]) + '</option>').join('') + '</select>' +
       RULE_TYPE_ORDER.map(t => '<div data-ptype="' + t + '"' + (t === r.type ? '' : ' hidden') + '>' + paramFieldsHtml(t, t === r.type ? r.params : {}) + '</div>').join('') +
@@ -947,7 +959,7 @@
       S.promoCampaigns.some(c => c.id === r.campaignId && c.storeId === storeId && Core.campaignStatus(c, Core.todayStr()) !== 'expired'));
     if (dup) return false;
     const camp = { id: Core.uid(), storeId, name: it.name + ' ' + Core.describePromo(deal.kind, params), start: date, end: endDate || '', note: '由價格紀錄建立' };
-    const rule = { id: Core.uid(), campaignId: camp.id, type: deal.kind, params, limit: '' };
+    const rule = { id: Core.uid(), createdAt: Date.now(), campaignId: camp.id, type: deal.kind, params, limit: '' };
     await save('promoCampaigns', camp);
     await save('promoRules', rule);
     await save('promoItems', { id: rule.id + '|' + it.id, ruleId: rule.id, itemId: it.id });
@@ -1146,6 +1158,9 @@ function ptFields(s) {
       else if (act === 'delRecord') { if (confirm('刪除這筆購物紀錄？')) { await remove('records', id); go('#/records'); } }
       else if (act === 'openSearch') { openSearch(storeById(el.dataset.store)); closeSheet(); }
       else if (act === 'closeSheet') closeSheet();
+      else if (act === 'pcat') { promoCat = el.dataset.v || ''; promoSub = ''; render(); }
+      else if (act === 'psub') { promoSub = el.dataset.v || ''; render(); }
+      else if (act === 'psort') { promoSort = el.dataset.v || 'store'; render(); }
       else if (act === 'cat') { homeCat = el.dataset.v || ''; homeSub = ''; render(); }
       else if (act === 'subcat') { homeSub = el.dataset.v || ''; render(); }
       else if (act === 'stepItem') stepItem(Number(el.dataset.d));
@@ -1173,7 +1188,9 @@ function ptFields(s) {
       else if (act === 'promoView') { promoView = el.dataset.v; render(); }
       else if (act === 'delRule') {
         if (confirm('刪除這條特價規則？')) {
+          const dr = S.promoRules.find(x => x.id === id);
           await remove('promoRules', id);
+          if (dr && !S.promoRules.some(x => x.id !== id && x.campaignId === dr.campaignId)) await remove('promoCampaigns', dr.campaignId);
           for (const x of S.promoItems.filter(x => x.ruleId === id)) await remove('promoItems', x.id);
           toast('已刪除'); go('#/promos');
         }
@@ -1270,20 +1287,17 @@ function ptFields(s) {
         if (err) { toast(err); return; }
         const itemIds = fd.getAll('item');
         if (!['threshold', 'brand'].includes(type) && !itemIds.length) { toast('請至少勾選一項適用商品'); return; }
-        let cid = fd.get('campaignId');
-        if (cid === '__new') {
-          const name = String(fd.get('c_name') || '').trim();
-          if (!name) { toast('請輸入檔期名稱'); return; }
-          const start = fd.get('c_start') || '', end = fd.get('c_end') || '';
-          if (start && end && end < start) { toast('結束日不能早於開始日'); return; }
-          const camp = { id: Core.uid(), storeId: fd.get('c_store'), name, start, end, note: '' };
-          await save('promoCampaigns', camp);
-          await setSetting('lastStore', camp.storeId);
-          cid = camp.id;
-        }
-        if (!cid) { toast('請選擇檔期'); return; }
+        const start = fd.get('c_start') || '', end = fd.get('c_end') || '';
+        if (start && end && end < start) { toast('結束日不能早於開始日'); return; }
+        const oldRule = id ? S.promoRules.find(x => x.id === id) : null;
+        const old = oldRule ? S.promoCampaigns.find(x => x.id === oldRule.campaignId) : null;
+        const cname = String(fd.get('c_name') || '').trim() || Core.describePromo(type, params);
+        const camp = Object.assign({}, old || { id: Core.uid(), note: '' }, { storeId: fd.get('c_store'), name: cname, start, end });
+        await save('promoCampaigns', camp);
+        await setSetting('lastStore', camp.storeId);
+        const cid = camp.id;
         const lim = Number(fd.get('limit'));
-        const rule = { id: id || Core.uid(), campaignId: cid, type, params, limit: ['unitoff', 'threshold'].includes(type) ? '' : (lim > 0 ? Math.floor(lim) : '') };
+        const rule = { id: id || Core.uid(), createdAt: (oldRule && oldRule.createdAt) || Date.now(), campaignId: cid, type, params, limit: ['unitoff', 'threshold'].includes(type) ? '' : (lim > 0 ? Math.floor(lim) : '') };
         await save('promoRules', rule);
         for (const x of S.promoItems.filter(x => x.ruleId === rule.id)) await remove('promoItems', x.id);
         if (!['threshold', 'brand'].includes(type)) for (const iid of itemIds) await save('promoItems', { id: rule.id + '|' + iid, ruleId: rule.id, itemId: iid });
