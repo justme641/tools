@@ -197,8 +197,8 @@
     nth: '第 N 件 X 折',
     bundle: 'N 件 $X（組合價）',
     unitoff: '單件折扣',
-    threshold: '滿額折抵（整單）',
-    brand: '依品牌／廠商：任選 N 件現折 $X'
+    threshold: '滿額折抵（整張購物車）',
+    brand: '依品牌／分類／關鍵字：滿額或任選 N 件現折'
   };
   const GROUP_TYPES = ['buyget', 'nth', 'bundle'];
 

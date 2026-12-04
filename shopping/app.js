@@ -3,8 +3,9 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.6.0';
+  const VERSION = '0.6.1';
   const CHANGELOG = [
+    ['0.6.1', '2026-12-04', '特價型態名稱改清楚：「滿額折抵（整張購物車）」與「依品牌／分類／關鍵字：滿額或任選 N 件現折」，後者可限定某類商品再滿額折；新增時預設為滿額'],
     ['0.6.0', '2026-12-03', '特價頁取消檔期，賣場與期間直接填在每條規則；特價可依主／次類別篩選，並可依賣場、商品名稱、新增日期排序；單位如100張的規格顯示修正（4 × 100張）'],
     ['0.5.0', '2026-12-02', '品牌特價可用品牌／分類／關鍵字（任一符合）且可設滿額現折；購物車可選購物日期並顯示湊件進度；購物紀錄可編輯（折扣可重算或手動覆蓋）；單位可自訂（如 100張）；商品分類分主類／次類'],
     ['0.4.0', '2026-12-01', '浮動查價鈕改放大鏡圖示；單價兩行對齊；新增「依品牌／廠商」特價（可複選品牌＋名稱關鍵字、可與其他折扣疊加）；賣場會員點數（回饋、折抵、餘額）；單位新增「張」'],
@@ -855,7 +856,7 @@
       const copts = [];
       catTree().forEach(c => { copts.push(c.name); (c.subs || []).forEach(x => copts.push(c.name + '/' + x)); });
       (p.cats || []).forEach(x => { if (!copts.includes(x)) copts.push(x); });
-      const amount = p.mode === 'amount';
+      const amount = p.mode === 'amount' || (!p.mode && !p.n);
       return '<div class="hint">適用商品：下面「品牌」「分類」「關鍵字」任一符合就算（可只填其中一種）。</div>' +
         '<label>適用品牌／廠商（可複選）</label><div class="pick">' +
         (names.length ? names.map(b => '<label class="check"><input type="checkbox" name="brand_b" value="' + esc(b) + '"' + (sel.has(b.toLowerCase()) ? ' checked' : '') + '> <span>' + esc(b) + '<span class="sub"> ' + (cnt[b] || 0) + ' 件商品</span></span></label>').join('') : '<div class="sub">商品庫還沒有填品牌的商品。</div>') + '</div>' +
@@ -870,7 +871,8 @@
         '<div class="hint">可與單件折扣、買送等其他折扣疊加。</div>';
     }
     if (type === 'threshold') return '<div class="grid2">' + numField('threshold_threshold', '滿額門檻（元）', p.threshold, 0) + numField('threshold_amount', '折抵金額（元）', p.amount, 0) +
-      '</div><label class="check"><input type="checkbox" name="threshold_repeat"' + (p.repeat ? ' checked' : '') + '> 每滿門檻就累計折抵</label>';
+      '</div><label class="check"><input type="checkbox" name="threshold_repeat"' + (p.repeat ? ' checked' : '') + '> 每滿門檻就累計折抵</label>' +
+      '<div class="hint">這是整張購物車的滿額折抵。想只算某類商品（例如次類別）滿額折，請改選上面的「依品牌／分類／關鍵字」，折扣方式選「滿額」。</div>';
     return '';
   }
   function readParams(type, fd) {
