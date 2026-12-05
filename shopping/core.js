@@ -237,7 +237,9 @@
     return g ? g.price / g.k : price;
   }
   function effectivePrice(p) {
-    return p && p.deal ? dealAverage(p.price, p.deal) : Number(p && p.price);
+    if (p && p.deal) return dealAverage(p.price, p.deal);
+    if (p && p.special !== undefined && p.special !== null && p.special !== '' && Number(p.special) >= 0) return Number(p.special);
+    return Number(p && p.price);
   }
 
   function unitOffPrice(price, p) {
