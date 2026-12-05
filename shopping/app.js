@@ -3,8 +3,9 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.8.0';
+  const VERSION = '0.8.1';
   const CHANGELOG = [
+    ['0.8.1', '2026-12-06', '購物車折扣標籤改兩行對齊（原價／折扣）；購物紀錄單價改放折後單價，折扣標籤寫成「原價$225 −$56」，數量多於 1 時寫「原價$232×2 −$232」'],
     ['0.8.0', '2026-12-06', '購物車單價欄改顯示折後單價，點單價可改原價／特價；折扣標籤統一寫成「原價・折扣方式」；價格紀錄新增「單件特價」欄，原價與特價擇一必填（有優惠方式可都空）；實付均價依優惠、特價、原價順序計算'],
     ['0.7.0', '2026-12-05', '購物車預設精簡、可切換實付／均價；N件$X 可設賣場標價（單件價）只供核對；價格歷史可逐筆修改並分原價／實付均價；商品新增類別備註、欄位重排；首頁新增鈕；設定改成目錄，分類與單位用清單編輯'],
     ['0.6.1', '2026-12-04', '特價型態名稱改清楚：「滿額折抵（整張購物車）」與「依品牌／分類／關鍵字：滿額或任選 N 件現折」，後者可限定某類商品再滿額折；新增時預設為滿額'],
@@ -611,17 +612,18 @@
         '<div class="sub">' + esc(it ? specText(it) : '') + '</div></div>' +
         '<button class="small danger" data-act="cartDel" data-i="' + idx + '">移除</button></div>' +
         '<div class="row" style="border:0;padding:0;margin:6px 0 0;align-items:center"><div class="grow">';
-      const orig = X.orig !== null ? '原價 ' + fmt(X.orig) + '・' : '';
-      if (X.sp !== null) h += '<div class="sub promo-line" style="color:#a04a00">🏷 ' + orig + '特價 ' + fmt(X.sp) + '</div>';
+      const tl = [];
+      if (X.orig !== null && (X.sp !== null || L.promos.length || all.some(r => r.type === 'bundle' && r.itemIds.includes(l.itemId)))) tl.push('原價 ' + fmt(X.orig));
+      if (X.sp !== null) tl.push('特價 ' + fmt(X.sp));
       L.promos.forEach(p => {
         const r = all.find(x => x.id === p.ruleId);
-        const share = r && r.type === 'brand' ? '（本行分攤 −' + fmt(p.amount) + '）' : '';
-        h += '<div class="sub promo-line" style="color:#a04a00">🏷 ' + (X.sp === null ? orig : '') + esc(r ? ruleLabel(r) : '特價') + share + '</div>';
+        tl.push(esc(r ? ruleLabel(r) : '特價') + (r && r.type === 'brand' ? '（本行分攤 −' + fmt(p.amount) + '）' : ''));
       });
       all.filter(r => r.type === 'bundle' && r.itemIds.includes(l.itemId) && !L.promos.some(p => p.ruleId === r.id)).forEach(r => {
         const need = Math.max(0, Number(r.params.n) - q);
-        h += '<div class="sub promo-line" style="color:#a04a00">🏷 ' + esc(ruleLabel(r)) + (disabled.includes(r.id) ? ' 已停用' : (need === 0 && X.orig === null ? ' 已套用' : ' 未達，再加 ' + need + ' 件')) + '</div>';
+        tl.push(esc(ruleLabel(r)) + (disabled.includes(r.id) ? ' 已停用' : (need === 0 && X.orig === null ? ' 已套用' : ' 未達，再加 ' + need + ' 件')));
       });
+      if (tl.length) h += '<div class="sub promo-line" style="color:#a04a00;display:flex;gap:4px;align-items:flex-start"><span>🏷</span><div>' + tl.map(x => x.startsWith('原價') || x.startsWith('特價') ? esc(x) : x).join('<br>') + '</div></div>';
       if (X.base === null) h += '<div class="hint">請點右邊輸入單價。</div>';
       h += '</div><button class="small" style="min-width:76px;font-weight:600" data-act="cartEditPrice" data-i="' + idx + '">' + (unit === null ? '輸入價格' : fmt(Math.round(unit * 100) / 100)) + '</button>' +
         '<div class="qty"><button data-act="cartQty" data-i="' + idx + '" data-d="-1">−</button><span>' + esc(l.qty) +
@@ -723,7 +725,7 @@
         const X = info[i];
         return {
           itemId: l.itemId, name: it.name || '', qty: Number(l.qty), price: X.orig !== null ? X.orig : X.base, sub: L.sub,
-          disc: Math.max(0, L.raw - L.net) + X.spSave, promos: (X.spSave > 0 ? ['特價 ' + fmt(X.sp)] : []).concat(L.promos.map(p => label(p.ruleId)))
+          disc: Math.max(0, L.raw - L.net) + X.spSave, promos: (X.spSave > 0 ? ['特價 ' + fmt(X.sp)] : []).concat(L.promos.map(p => label(p.ruleId))).concat(X.orig === null ? all.filter(r => r.type === 'bundle' && r.itemIds.includes(l.itemId) && !(c.disabled || []).includes(r.id) && Number(l.qty) >= Number(r.params.n)).map(r => label(r.id)) : [])
         };
       })
     };
@@ -762,8 +764,9 @@
     (r.lines || []).forEach(l => {
       const exists = itemById(l.itemId);
       h += '<tr><td>' + (exists ? '<a href="#/item/' + esc(l.itemId) + '">' + esc(l.name) + '</a>' : esc(l.name)) +
-        (l.disc > 0.005 ? '<div class="sub">🏷 ' + esc((l.promos || []).join('、') || '特價') + ' −' + fmt(l.disc) + '</div>' : '') +
-        '</td><td class="r">' + esc(l.qty) + '</td><td class="r">' + fmt(l.price) + '</td><td class="r">' + fmt(l.sub) + '</td></tr>';
+        (l.disc > 0.005 ? '<div class="sub" style="color:#a04a00">🏷 原價' + fmt(l.price) + (Number(l.qty) > 1 ? '×' + esc(l.qty) : '') + ' −' + fmt(l.disc) + '</div>' :
+          ((l.promos || []).length ? '<div class="sub" style="color:#a04a00">🏷 ' + esc(l.promos.join('、')) + '</div>' : '')) +
+        '</td><td class="r">' + esc(l.qty) + '</td><td class="r"><b>' + fmt(Math.round(l.sub / (Number(l.qty) || 1) * 100) / 100) + '</b></td><td class="r">' + fmt(l.sub) + '</td></tr>';
     });
     h += '</table>';
     if (r.savings > 0.005 || r.threshold || r.pointsUsed || r.pointsEarned) {
