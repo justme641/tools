@@ -3,8 +3,11 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.8.1';
+  const VERSION = '0.8.4';
   const CHANGELOG = [
+    ['0.8.4', '2026-12-06', '分類與單位可用 ▲▼ 調整順序（主類別、次類別、單位）'],
+    ['0.8.3', '2026-12-06', '購物車付款方式預設行動支付、標題不再有底色；商品頁賣場連結最後加 Google 搜尋（名稱、條碼）'],
+    ['0.8.2', '2026-12-06', '更新機制：載入程式時每次都向伺服器確認有沒有新版，避免上傳後畫面沒變'],
     ['0.8.1', '2026-12-06', '購物車折扣標籤改兩行對齊（原價／折扣）；購物紀錄單價改放折後單價，折扣標籤寫成「原價$225 −$56」，數量多於 1 時寫「原價$232×2 −$232」'],
     ['0.8.0', '2026-12-06', '購物車單價欄改顯示折後單價，點單價可改原價／特價；折扣標籤統一寫成「原價・折扣方式」；價格紀錄新增「單件特價」欄，原價與特價擇一必填（有優惠方式可都空）；實付均價依優惠、特價、原價順序計算'],
     ['0.7.0', '2026-12-05', '購物車預設精簡、可切換實付／均價；N件$X 可設賣場標價（單件價）只供核對；價格歷史可逐筆修改並分原價／實付均價；商品新增類別備註、欄位重排；首頁新增鈕；設定改成目錄，分類與單位用清單編輯'],
@@ -438,6 +441,10 @@
         (ro ? '' : '<button class="small" data-act="bind" data-id="' + esc(it.id) + '" data-store="' + esc(s.id) + '">' + (l.bound ? '改網址' : '綁定') + '</button>') +
         '</div>';
     });
+    const gTpl = 'https://www.google.com/search?q={q}';
+    [['Google 搜尋（商品名稱）', [it.brand && !String(it.name).includes(it.brand) ? it.brand : '', it.name].filter(Boolean).join(' ')], it.barcode ? ['Google 搜尋（條碼）', it.barcode] : null].filter(Boolean).forEach(g => {
+      lb += '<div class="row" style="margin:6px 0"><div class="grow"><b>' + g[0] + '</b><div class="sub">賣場查不到時用</div></div><a class="btn small" href="' + esc(Core.searchUrl(gTpl, g[1])) + '" target="_blank" rel="noopener noreferrer">開啟</a></div>';
+    });
     body.links = lb + '</details>';
 
     // BigGo 參考
@@ -597,7 +604,7 @@
     const mode = roundingMode();
     const missing = info.filter(x => x.base === null).length;
     const detail = !!S.settings.cartDetail;
-    let h = '<div class="row" style="border:0;padding:0;margin:0"><h1 class="grow">購物車</h1>' + (c.lines.length ? '<button class="small" data-act="cartDetail">' + (detail ? '顯示精簡' : '顯示實付／均價') + '</button>' : '') + '</div><label>結帳賣場</label><select id="cartStore"><option value="">請選擇賣場</option>' +
+    let h = '<div class="row" style="background:none;border:0;padding:0;margin:0"><h1 class="grow">購物車</h1>' + (c.lines.length ? '<button class="small" data-act="cartDetail">' + (detail ? '顯示精簡' : '顯示實付／均價') + '</button>' : '') + '</div><label>結帳賣場</label><select id="cartStore"><option value="">請選擇賣場</option>' +
       S.stores.map(s => '<option value="' + esc(s.id) + '"' + (s.id === c.storeId ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') + '</select>' +
       '<label>購物日期（預設今天，可改成過去日期補記）</label><input type="date" id="cartDate" value="' + esc(c.date || Core.todayStr()) + '" max="' + esc(Core.todayStr()) + '">' +
       (c.storeId === OTHER_ID ? '<label>實際購買處（備註，選填）</label><input id="cartPlace" value="' + esc(c.place || '') + '" placeholder="例如：某某超市">' : '');
@@ -608,10 +615,10 @@
       const it = itemById(l.itemId), L = res.lines[idx], X = info[idx];
       const q = Number(l.qty) || 1;
       const unit = X.base === null ? null : L.sub / q;
-      h += '<div class="card"><div class="row" style="border:0;padding:0;margin:0"><div class="grow"><b>' + esc(it ? it.name : '（已刪除商品）') + '</b>' +
+      h += '<div class="card"><div class="row" style="background:none;border:0;padding:0;margin:0"><div class="grow"><b>' + esc(it ? it.name : '（已刪除商品）') + '</b>' +
         '<div class="sub">' + esc(it ? specText(it) : '') + '</div></div>' +
         '<button class="small danger" data-act="cartDel" data-i="' + idx + '">移除</button></div>' +
-        '<div class="row" style="border:0;padding:0;margin:6px 0 0;align-items:center"><div class="grow">';
+        '<div class="row" style="background:none;border:0;padding:0;margin:6px 0 0;align-items:center"><div class="grow">';
       const tl = [];
       if (X.orig !== null && (X.sp !== null || L.promos.length || all.some(r => r.type === 'bundle' && r.itemIds.includes(l.itemId)))) tl.push('原價 ' + fmt(X.orig));
       if (X.sp !== null) tl.push('特價 ' + fmt(X.sp));
@@ -686,8 +693,8 @@
       (ptOn && pc.earn > 0 ? '<div class="sub">本次預計獲得 ' + pc.earn + ' 點（以收銀明細為準）</div>' : '') +
       (savings + pc.amt > 0.005 ? '<div class="sub">本次省下約 ' + fmt(savings + pc.amt) + '</div>' : '') +
       (missing ? '<div class="banner warn">有 ' + missing + ' 項尚未輸入價格</div>' : '') +
-      '<label>付款方式</label><select id="payMethod">' + PAYS.map(p => '<option>' + esc(p) + '</option>').join('') + '</select>' +
-      '<label class="check"><input type="checkbox" id="recPrice"> 把這次手動改的單件原價記入價格紀錄</label>' +
+      '<label>付款方式</label><select id="payMethod">' + PAYS.map(p => '<option' + (p === '行動支付' ? ' selected' : '') + '>' + esc(p) + '</option>').join('') + '</select>' +
+      '<label class="check"><input type="checkbox" id="recPrice"> 把這次手動改的單件原價／特價記入價格紀錄</label>' +
       '<div class="btns"><button class="primary" data-act="checkout">結帳完成</button><button class="danger" data-act="cartClear">清空</button></div></div>';
     return h;
   }
@@ -897,7 +904,7 @@
     const st = x => Core.campaignStatus(x.c, today);
     const created = x => x.r.createdAt || Date.parse(x.c.start || '') || 0;
     const firstName = x => (x.items.map(i => i.name).sort((a, b) => a.localeCompare(b))[0]) || ruleDesc(x.r);
-    const card = x => '<div class="card"><div class="row" style="border:0;padding:0;margin:0"><div class="grow"><b>' + esc(ruleDesc(x.r)) + '</b>' + statusChip(st(x)) +
+    const card = x => '<div class="card"><div class="row" style="background:none;border:0;padding:0;margin:0"><div class="grow"><b>' + esc(ruleDesc(x.r)) + '</b>' + statusChip(st(x)) +
       '<div class="sub">' + esc(storeName(x.c.storeId)) + ' · ' + esc(periodText(x.c)) + '</div>' +
       '<div class="sub">' + (x.r.type === 'threshold' ? '整張購物車' : x.r.type === 'brand' ? '符合 ' + x.items.length + ' 件商品：' + esc(itemNamesText(x.items)) : esc(itemNamesText(x.items)) || '（沒有適用商品）') + '</div></div>' +
       (ro ? '' : '<a class="btn small" href="#/rule/' + esc(x.r.id) + '">編輯</a>') + '</div></div>';
@@ -1075,7 +1082,7 @@ function ptFields(s) {
     return '<a class="row" href="' + href + '"><div class="grow"><b>' + esc(title) + '</b><div class="sub">' + esc(sub) + '</div></div><span>›</span></a>';
   }
   function setBack(title, back) {
-    return '<div class="row" style="border:0;padding:0;margin:0"><a class="btn small" href="#/settings' + (back || '') + '">‹ 返回</a><h1 class="grow" style="margin:6px 0">' + esc(title) + '</h1></div>';
+    return '<div class="row" style="background:none;border:0;padding:0;margin:0"><a class="btn small" href="#/settings' + (back || '') + '">‹ 返回</a><h1 class="grow" style="margin:6px 0">' + esc(title) + '</h1></div>';
   }
   function storeForm(s) {
     const isNew = !s;
@@ -1087,7 +1094,7 @@ function ptFields(s) {
       '<div class="btns"><button class="primary">' + (isNew ? '新增' : '儲存') + '</button>' + (isNew ? '' : '<button type="button" class="danger" data-act="delStore" data-id="' + esc(s.id) + '">刪除</button>') + '<a class="btn" href="#/settings/stores">取消</a></div></form>';
   }
   function inputRow(name, val, extra) {
-    return '<div class="row inrow" style="margin:4px 0"><input name="' + name + '" value="' + esc(val || '') + '" class="grow" placeholder="名稱">' + (extra || '') + '<button type="button" class="small danger" data-act="rowDel">刪</button></div>';
+    return '<div class="row inrow" style="margin:4px 0"><input name="' + name + '" value="' + esc(val || '') + '" class="grow" placeholder="名稱">' + (extra || '') + '<button type="button" class="small" data-act="rowMove" data-d="-1">▲</button><button type="button" class="small" data-act="rowMove" data-d="1">▼</button><button type="button" class="small danger" data-act="rowDel">刪</button></div>';
   }
   function viewSettings(parts) {
     const sec = (parts && parts[1]) || '';
@@ -1128,9 +1135,9 @@ function ptFields(s) {
       h += '<div class="card" style="padding-top:2px;padding-bottom:2px">';
       S.stores.forEach(st => {
         const pt = st.points && st.points.on ? '・點數 ' + Math.floor(st.points.balance || 0).toLocaleString('zh-TW') : '';
-        h += '<div class="row" style="border:0;border-bottom:1px solid var(--line,#e1e6e3);border-radius:0;margin:0"><div class="grow"><b>' + esc(st.name) + '</b> <span class="sub">' + (st.kind === 'online' ? '網路' : '實體') + pt + '</span></div><a class="btn small" href="#/settings/stores/' + esc(st.id) + '">編輯</a></div>';
+        h += '<div class="row" style="background:none;border:0;border-bottom:1px solid var(--line,#e1e6e3);border-radius:0;margin:0"><div class="grow"><b>' + esc(st.name) + '</b> <span class="sub">' + (st.kind === 'online' ? '網路' : '實體') + pt + '</span></div><a class="btn small" href="#/settings/stores/' + esc(st.id) + '">編輯</a></div>';
       });
-      return h + '<div class="row" style="border:0;margin:0"><div class="grow"><b>＋ 新增賣場</b></div><a class="btn small" href="#/settings/stores/new">新增</a></div></div>';
+      return h + '<div class="row" style="background:none;border:0;margin:0"><div class="grow"><b>＋ 新增賣場</b></div><a class="btn small" href="#/settings/stores/new">新增</a></div></div>';
     }
     if (sec === 'cats') {
       const n = parts[2];
@@ -1142,9 +1149,9 @@ function ptFields(s) {
       }
       let h = setBack('分類與單位') + '<h2>主類別</h2><div class="card" style="padding-top:2px;padding-bottom:2px">';
       catTree().forEach((c, i) => {
-        h += '<div class="row" style="border:0;border-bottom:1px solid var(--line,#e1e6e3);border-radius:0;margin:0"><div class="grow"><b>' + esc(c.name) + '</b> <span class="sub">' + esc((c.subs || []).join('、')) + '</span></div><a class="btn small" href="#/settings/cats/main/' + i + '">改</a></div>';
+        h += '<div class="row" style="background:none;border:0;border-bottom:1px solid var(--line,#e1e6e3);border-radius:0;margin:0"><div class="grow"><b>' + esc(c.name) + '</b> <span class="sub">' + esc((c.subs || []).join('、')) + '</span></div><button class="small" data-act="catMove" data-id="' + i + '" data-d="-1"' + (i === 0 ? ' disabled' : '') + '>▲</button><button class="small" data-act="catMove" data-id="' + i + '" data-d="1"' + (i === catTree().length - 1 ? ' disabled' : '') + '>▼</button><a class="btn small" href="#/settings/cats/main/' + i + '">改</a></div>';
       });
-      h += '<div class="row" style="border:0;margin:0"><div class="grow"><b>＋ 新增主類別</b></div><a class="btn small" href="#/settings/cats/main/new">新增</a></div></div>';
+      h += '<div class="row" style="background:none;border:0;margin:0"><div class="grow"><b>＋ 新增主類別</b></div><a class="btn small" href="#/settings/cats/main/new">新增</a></div></div>';
       h += '<h2>單位</h2>' + setMenu('#/settings/cats/units', '商品單位', unitList().join('、'));
       return h;
     }
@@ -1325,6 +1332,15 @@ function ptFields(s) {
         }
       }
       else if (act === 'resetOrder') { await setSetting('itemOrder', DEFAULT_ORDER.slice()); toast('已還原商品頁區塊順序'); render(); }
+      else if (act === 'rowMove') {
+        const row = el.closest('.inrow'), d = Number(el.dataset.d);
+        if (d < 0 && row.previousElementSibling) row.parentNode.insertBefore(row, row.previousElementSibling);
+        if (d > 0 && row.nextElementSibling) row.parentNode.insertBefore(row.nextElementSibling, row);
+      }
+      else if (act === 'catMove') {
+        const tree = catTree(), i = Number(id), j = i + Number(el.dataset.d);
+        if (tree[i] && tree[j]) { const t = tree[i]; tree[i] = tree[j]; tree[j] = t; await setSetting('catTree', tree); await setSetting('categories', tree.map(x => x.name)); render(); }
+      }
       else if (act === 'rowDel') { el.closest('.inrow').remove(); }
       else if (act === 'rowAdd') {
         const rows = el.closest('form').querySelector('[data-rows]');
