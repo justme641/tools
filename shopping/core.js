@@ -13,7 +13,7 @@
 
   // 搜尋網址範本以 {q} 代入商品名稱；以下僅為預設值，務必在手機實測，可於設定中修改
   const DEFAULT_STORES = [
-    { name: '全聯', kind: 'physical', template: 'https://www.google.com/search?q={q}+site:shop.pxmart.com.tw', rounding: 'line-round' },
+    { name: '全聯', kind: 'physical', template: 'https://shop.pxgo.com.tw/hourArrive/search?keyword={q}', rounding: 'line-round' },
     { name: '家樂福', kind: 'physical', template: 'https://online.carrefour.com.tw/zh/search/?q={q}', rounding: 'line-round' },
     { name: '康是美', kind: 'physical', template: 'https://www.google.com/search?q={q}+site:cosmed.com.tw', rounding: 'line-round' },
     { name: '寶雅', kind: 'physical', template: 'https://www.google.com/search?q={q}+site:poyabuy.com.tw', rounding: 'line-round' },

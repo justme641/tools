@@ -3,8 +3,9 @@
  */
 (function () {
   'use strict';
-  const VERSION = '0.8.4';
+  const VERSION = '0.9.0';
   const CHANGELOG = [
+    ['0.9.0', '2026-12-21', '賣場可調整順序；賣場為晨光時購物車多「整單折扣」；首頁輸入條碼後按「新增」會帶入條碼；首頁可批次修改主／次類別；商品編輯頁查價加 Google 搜尋；全聯改查全聯小時達'],
     ['0.8.4', '2026-12-06', '分類與單位可用 ▲▼ 調整順序（主類別、次類別、單位）'],
     ['0.8.3', '2026-12-06', '購物車付款方式預設行動支付、標題不再有底色；商品頁賣場連結最後加 Google 搜尋（名稱、條碼）'],
     ['0.8.2', '2026-12-06', '更新機制：載入程式時每次都向伺服器確認有沒有新版，避免上傳後畫面沒變'],
@@ -96,11 +97,18 @@
     const rows = await idbAll('settings');
     S.settings = {};
     rows.forEach(r => { S.settings[r.key] = r.value; });
+    sortStores();
+  }
+  function sortStores() {
+    const ord = S.settings.storeOrder || [];
+    const pos = id => { const i = ord.indexOf(id); return i < 0 ? 9999 : i; };
+    S.stores = S.stores.map((x, i) => [x, i]).sort((a, b) => pos(a[0].id) - pos(b[0].id) || a[1] - b[1]).map(x => x[0]);
   }
   async function save(table, obj) {
     const i = S[table].findIndex(x => x.id === obj.id);
     if (i >= 0) S[table][i] = obj; else S[table].push(obj);
     await idbPut(table, obj);
+    if (table === 'stores') sortStores();
     return obj;
   }
   async function remove(table, id) {
@@ -118,6 +126,11 @@
     if (!S.settings.otherSeeded) {
       if (!S.stores.some(x => x.id === OTHER_ID)) await save('stores', { id: OTHER_ID, name: '其他賣場', kind: 'physical', template: '', rounding: 'line-round' });
       await setSetting('otherSeeded', true);
+    }
+    if (!S.settings.pxgoSeeded) {
+      const px = S.stores.find(x => x.name === '全聯');
+      if (px && (!px.template || px.template.includes('pxmart.com.tw'))) await save('stores', Object.assign({}, px, { template: 'https://shop.pxgo.com.tw/hourArrive/search?keyword={q}' }));
+      await setSetting('pxgoSeeded', true);
     }
     if (!S.settings.campSplit) {
       // 取消「檔期」概念：同一檔期下有多條規則時，每條規則各自一份賣場與期間
@@ -276,14 +289,27 @@
       (readOnly() ? '' : '<div class="btns"><button class="primary" data-act="scan"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-5px;margin-right:6px"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>掃描條碼</button></div>') +
       '<form data-form="barcode" class="grid2" style="grid-template-columns:minmax(0,1fr) auto auto">' +
       '<input name="code" inputmode="numeric" placeholder="手動輸入條碼" autocomplete="off"><button class="primary">查詢</button>' +
-      (readOnly() ? '' : '<a class="btn" href="#/edit/new">新增</a>') + '</form>' +
+      (readOnly() ? '' : '<button type="button" data-act="homeNew">新增</button>') + '</form>' +
       '<label>搜尋商品（名稱、品牌、條碼、分類）</label>' +
-      '<input id="homeSearch" type="search" value="' + esc(homeQuery) + '" placeholder="例如：洗髮精" autocomplete="off">' +
+      '<div style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px"><input id="homeSearch" type="search" value="' + esc(homeQuery) + '" placeholder="例如：洗髮精" autocomplete="off">' +
+      (readOnly() ? '' : '<button type="button" data-act="batchToggle"' + (batchMode ? ' class="primary"' : '') + '>批次</button>') + '</div>' +
       '<label>分類</label>' + categoryChips() +
       '<h2>' + (q || homeCat ? '符合的商品（' + list.length + '）' : '最近的商品') + '</h2>' +
-      (list.length ? list.slice(0, 100).map(itemRow).join('') + (list.length > 100 ? '<div class="hint">只顯示前 100 筆，請用搜尋或分類縮小範圍。</div>' : '') :
+      (list.length ? list.slice(0, 100).map(batchMode ? batchRow : itemRow).join('') + (list.length > 100 ? '<div class="hint">只顯示前 100 筆，請用搜尋或分類縮小範圍。</div>' : '') :
         '<div class="card sub">' + (S.items.length ? '沒有符合的商品。' : '還沒有商品，掃描條碼或按「新增」。') + '</div>') +
-      '';
+      (batchMode ? batchPanel(list) : '');
+  }
+  function batchRow(i) {
+    return '<label class="row"><input type="checkbox" data-bsel value="' + esc(i.id) + '"' + (batchSel.has(i.id) ? ' checked' : '') + ' style="width:22px;height:22px;flex:none">' +
+      '<div class="grow"><b>' + esc(i.name) + '</b><div class="sub">' + esc([i.brand, catText(i)].filter(Boolean).join(' · ') || '未分類') + '</div></div></label>';
+  }
+  function batchPanel(list) {
+    const tree = catTree();
+    return '<div style="height:200px"></div><form data-form="batch" class="card" style="position:fixed;left:12px;right:12px;bottom:70px;z-index:20;border-color:var(--accent,#167860);box-shadow:0 -4px 18px rgba(0,0,0,.18);margin:0">' +
+      '<b>已選 <span id="batchCount">' + batchSel.size + '</span> 件</b> <button type="button" class="small" data-act="batchAll">全選目前篩選結果（' + list.length + '）</button>' +
+      '<div class="grid2"><div><label>主類別</label><select name="category" data-catsel><option value="">（未分類）</option>' + tree.map(c => '<option>' + esc(c.name) + '</option>').join('') + '</select></div>' +
+      '<div><label>次類別</label><select name="subcategory"><option value="">（無）</option></select></div></div>' +
+      '<div class="btns"><button class="primary">套用到已選商品</button><button type="button" data-act="batchToggle">取消批次</button></div></form>';
   }
 
   /* ---------- 商品頁 ---------- */
@@ -298,7 +324,7 @@
     links: '到賣場查價', biggo: 'BigGo 歷史價（參考）', history: '我的價格歷史'
   };
   const DEFAULT_ORDER = ['price', 'promos', 'add', 'links', 'biggo', 'history'];
-  let cartEditIdx = null, histEditId = null, reorderMode = false, historyEdit = false, lastItemId = null, linksOpen = false;
+  let batchMode = false, batchSel = new Set(), cartEditIdx = null, histEditId = null, reorderMode = false, historyEdit = false, lastItemId = null, linksOpen = false;
   const historySel = new Set();
   function sectionOrder() {
     const out = (S.settings.itemOrder || []).filter(k => SECTIONS[k]);
@@ -437,7 +463,7 @@
       const l = linkUrl(it, s);
       lb += '<div class="row" style="margin:6px 0"><div class="grow"><b>' + esc(s.name) + '</b><div class="sub">' +
         (l.bound ? '已綁定商品頁' : '名稱搜尋') + '</div></div>' +
-        (l.url ? '<a class="btn small" href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer">開啟</a>' : '<span class="sub">無網址範本</span>') +
+        (l.url ? '<a class="btn small"' + (String(l.url).includes('pxgo.com.tw') ? ' data-copy="' + esc(it.name) + '"' : '') + ' href="' + esc(l.url) + '" target="_blank" rel="noopener noreferrer">開啟</a>' : '<span class="sub">無網址範本</span>') +
         (ro ? '' : '<button class="small" data-act="bind" data-id="' + esc(it.id) + '" data-store="' + esc(s.id) + '">' + (l.bound ? '改網址' : '綁定') + '</button>') +
         '</div>';
     });
@@ -682,16 +708,19 @@
 
     const store = cartStore();
     const ptOn = !!(store && store.points && store.points.on);
-    const pc = Core.pointsCalc(ptOn ? store.points : null, res.total, ptOn && c.usePoints);
+    const isCh = !!(store && String(store.name).includes('晨光'));
+    const off = isCh ? Math.min(Math.max(0, Number(c.wholeOff) || 0), res.total) : 0;
+    const pc = Core.pointsCalc(ptOn ? store.points : null, res.total - off, ptOn && c.usePoints);
     h += '<div class="card"><div class="sub">共 ' + c.lines.length + ' 項、' + res.qtyCount + ' 件 · ' + esc(Core.ROUNDING_MODES[mode]) + '</div>' +
       '<table class="tbl"><tr><td>原價合計</td><td class="r">' + fmt(rawSum) + '</td></tr>' +
       (discount > 0.005 ? '<tr><td>特價折扣</td><td class="r">−' + fmt(discount) + '</td></tr>' : '') +
       (res.threshold ? '<tr><td>滿額折抵</td><td class="r">−' + fmt(res.threshold.amount) + '</td></tr>' : '') +
+      (isCh ? '<tr><td>整單折扣（元）<div class="sub">收銀台整單再折的金額</div></td><td class="r"><input id="wholeOff" type="number" inputmode="decimal" min="0" step="any" style="width:90px;text-align:right" placeholder="0" value="' + (c.wholeOff ? esc(c.wholeOff) : '') + '"></td></tr>' : '') +
       (pc.use > 0 ? '<tr><td>點數折抵（' + pc.use + ' 點）</td><td class="r">−' + fmt(pc.amt) + '</td></tr>' : '') + '</table>' +
       (ptOn ? '<label class="check"><input type="checkbox" data-usepts' + (c.usePoints ? ' checked' : '') + '> 使用會員點數（餘額 ' + Math.floor(store.points.balance || 0) + ' 點' + (store.points.redeemPer ? '，' + store.points.redeemPer + ' 點折 $1' : '') + '）</label>' : '') +
       '<div class="total">' + fmt(pc.paid) + '</div>' +
       (ptOn && pc.earn > 0 ? '<div class="sub">本次預計獲得 ' + pc.earn + ' 點（以收銀明細為準）</div>' : '') +
-      (savings + pc.amt > 0.005 ? '<div class="sub">本次省下約 ' + fmt(savings + pc.amt) + '</div>' : '') +
+      (savings + pc.amt + off > 0.005 ? '<div class="sub">本次省下約 ' + fmt(savings + pc.amt + off) + '</div>' : '') +
       (missing ? '<div class="banner warn">有 ' + missing + ' 項尚未輸入價格</div>' : '') +
       '<label>付款方式</label><select id="payMethod">' + PAYS.map(p => '<option' + (p === '行動支付' ? ' selected' : '') + '>' + esc(p) + '</option>').join('') + '</select>' +
       '<label class="check"><input type="checkbox" id="recPrice"> 把這次手動改的單件原價／特價記入價格紀錄</label>' +
@@ -719,12 +748,13 @@
     const mode = roundingMode();
     const now = new Date(), date = c.date || Core.todayStr(now);
     const ptOn = !!(store.points && store.points.on);
-    const pc = Core.pointsCalc(ptOn ? store.points : null, res.total, ptOn && c.usePoints);
+    const off = String(store.name).includes('晨光') ? Math.min(Math.max(0, Number(c.wholeOff) || 0), res.total) : 0;
+    const pc = Core.pointsCalc(ptOn ? store.points : null, res.total - off, ptOn && c.usePoints);
     const label = id => { const r = all.find(x => x.id === id); return r ? ruleLabel(r) : '特價'; };
     const rec = {
       id: Core.uid(), date, time: new Date(date + 'T' + now.toTimeString().slice(0, 8)).toISOString(), storeId: store.id, storeName: store.name,
       payMethod: $('#payMethod').value, rounding: mode, total: pc.paid, qtyCount: res.qtyCount,
-      rawTotal: rawSum, savings: savings + pc.amt, pointsUsed: pc.use, pointsAmt: pc.amt, pointsEarned: ptOn ? pc.earn : 0, place: store.id === OTHER_ID ? (c.place || '') : '',
+      rawTotal: rawSum, savings: savings + pc.amt + off, wholeOff: off || undefined, pointsUsed: pc.use, pointsAmt: pc.amt, pointsEarned: ptOn ? pc.earn : 0, place: store.id === OTHER_ID ? (c.place || '') : '',
       threshold: res.threshold ? { label: label(res.threshold.ruleId), amount: res.threshold.amount } : null,
       lines: c.lines.map((l, i) => {
         const it = itemById(l.itemId) || {};
@@ -777,10 +807,11 @@
     });
     h += '</table>';
     if (r.savings > 0.005 || r.threshold || r.pointsUsed || r.pointsEarned) {
-      const promoOnly = Math.max(0, (r.savings || 0) - (r.pointsAmt || 0) - (r.threshold ? r.threshold.amount : 0));
+      const promoOnly = Math.max(0, (r.savings || 0) - (r.pointsAmt || 0) - (r.wholeOff || 0) - (r.threshold ? r.threshold.amount : 0));
       h += '<table class="tbl" style="margin-top:6px"><tr><td>原價合計</td><td class="r">' + fmt(r.rawTotal) + '</td></tr>' +
         (promoOnly > 0.005 ? '<tr><td>特價折扣</td><td class="r">−' + fmt(promoOnly) + '</td></tr>' : '') +
         (r.threshold ? '<tr><td>滿額折抵（' + esc(r.threshold.label) + '）</td><td class="r">−' + fmt(r.threshold.amount) + '</td></tr>' : '') +
+        (r.wholeOff ? '<tr><td>整單折扣</td><td class="r">−' + fmt(r.wholeOff) + '</td></tr>' : '') +
         (r.pointsUsed ? '<tr><td>點數折抵（' + esc(r.pointsUsed) + ' 點）</td><td class="r">−' + fmt(r.pointsAmt) + '</td></tr>' : '') +
         (r.pointsEarned ? '<tr><td>獲得點數</td><td class="r">' + esc(r.pointsEarned) + ' 點</td></tr>' : '') + '</table>';
     }
@@ -835,16 +866,16 @@
     const mode = store.rounding || 'line-round';
     const res = Core.computePromos(lines.map(l => { const it = itemById(l.itemId) || {}; return { itemId: l.itemId, qty: l.qty, price: l.price, brand: it.brand || '', name: it.name || l.name || '', category: it.category || '', sub: it.subcategory || '' }; }), all, mode);
     const label = rid => { const x = all.find(y => y.id === rid); return x ? ruleLabel(x) : '特價'; };
-    const pAmt = Number(r.pointsAmt) || 0;
+    const pAmt = Number(r.pointsAmt) || 0, wOff = Number(r.wholeOff) || 0;
     const rec = Object.assign({}, r, { date, storeId: store.id, storeName: store.name, payMethod: fd.get('payMethod'), rounding: mode, qtyCount: lines.reduce((s, l) => s + l.qty, 0), edited: Date.now() });
     rec.time = new Date(date + 'T' + (r.time ? new Date(r.time).toTimeString().slice(0, 8) : '12:00:00')).toISOString();
     if (fd.get('dmode') === 'manual') {
       const D = Math.max(0, Number(fd.get('dman')) || 0);
       const raw = lines.reduce((s, l) => s + l.qty * l.price, 0);
-      rec.rawTotal = raw; rec.total = Math.max(0, raw - D - pAmt); rec.savings = D + pAmt; rec.threshold = null;
+      rec.rawTotal = raw; rec.total = Math.max(0, raw - D - pAmt - wOff); rec.savings = D + pAmt + wOff; rec.threshold = null;
       rec.lines = lines.map(l => Object.assign({}, l, { sub: l.qty * l.price, disc: 0, promos: [] }));
     } else {
-      rec.rawTotal = res.rawSum; rec.total = Math.max(0, res.total - pAmt); rec.savings = res.savings + pAmt;
+      rec.rawTotal = res.rawSum; rec.total = Math.max(0, res.total - wOff - pAmt); rec.savings = res.savings + pAmt + wOff;
       rec.threshold = res.threshold ? { label: label(res.threshold.ruleId), amount: res.threshold.amount } : null;
       rec.lines = lines.map((l, i) => { const L = res.lines[i]; return Object.assign({}, l, { sub: L.sub, disc: Math.max(0, L.raw - L.net), promos: L.promos.map(p => label(p.ruleId)) }); });
     }
@@ -1135,7 +1166,10 @@ function ptFields(s) {
       h += '<div class="card" style="padding-top:2px;padding-bottom:2px">';
       S.stores.forEach(st => {
         const pt = st.points && st.points.on ? '・點數 ' + Math.floor(st.points.balance || 0).toLocaleString('zh-TW') : '';
-        h += '<div class="row" style="background:none;border:0;border-bottom:1px solid var(--line,#e1e6e3);border-radius:0;margin:0"><div class="grow"><b>' + esc(st.name) + '</b> <span class="sub">' + (st.kind === 'online' ? '網路' : '實體') + pt + '</span></div><a class="btn small" href="#/settings/stores/' + esc(st.id) + '">編輯</a></div>';
+        const k = S.stores.indexOf(st);
+        h += '<div class="row" style="background:none;border:0;border-bottom:1px solid var(--line,#e1e6e3);border-radius:0;margin:0"><div class="grow"><b>' + esc(st.name) + '</b> <span class="sub">' + (st.kind === 'online' ? '網路' : '實體') + pt + '</span></div>' +
+          '<button class="small" data-act="storeMove" data-id="' + esc(st.id) + '" data-d="-1"' + (k === 0 ? ' disabled' : '') + '>▲</button><button class="small" data-act="storeMove" data-id="' + esc(st.id) + '" data-d="1"' + (k === S.stores.length - 1 ? ' disabled' : '') + '>▼</button>' +
+          '<a class="btn small" href="#/settings/stores/' + esc(st.id) + '">編輯</a></div>';
       });
       return h + '<div class="row" style="background:none;border:0;margin:0"><div class="grow"><b>＋ 新增賣場</b></div><a class="btn small" href="#/settings/stores/new">新增</a></div></div>';
     }
@@ -1273,6 +1307,7 @@ function ptFields(s) {
   document.addEventListener('click', async e => {
     if (e.target.id === 'sheet') { closeSheet(); return; }
     if (e.target.closest('[data-fabsearch]')) { if (fabLong) { fabLong = false; return; } openSearch(defaultSearchStore()); return; }
+    const cp = e.target.closest('[data-copy]'); if (cp) copyText(cp.dataset.copy);
     const el = e.target.closest('[data-act]');
     if (!el) return;
     const act = el.dataset.act, id = el.dataset.id;
@@ -1315,6 +1350,7 @@ function ptFields(s) {
         try { await navigator.clipboard.writeText(link); toast('已複製連結'); } catch (err) { prompt('複製這個連結', link); }
       }
       else if (act === 'delRecord') { if (confirm('刪除這筆購物紀錄？')) { await remove('records', id); go('#/records'); } }
+      else if (act === 'openGoogle') { openGoogle(); closeSheet(); }
       else if (act === 'openSearch') { openSearch(storeById(el.dataset.store)); closeSheet(); }
       else if (act === 'closeSheet') closeSheet();
       else if (act === 'pcat') { promoCat = el.dataset.v || ''; promoSub = ''; render(); }
@@ -1336,6 +1372,16 @@ function ptFields(s) {
         const row = el.closest('.inrow'), d = Number(el.dataset.d);
         if (d < 0 && row.previousElementSibling) row.parentNode.insertBefore(row, row.previousElementSibling);
         if (d > 0 && row.nextElementSibling) row.parentNode.insertBefore(row.nextElementSibling, row);
+      }
+      else if (act === 'batchToggle') { batchMode = !batchMode; batchSel.clear(); render(); }
+      else if (act === 'batchAll') { homeList().forEach(i => batchSel.add(i.id)); render(); }
+      else if (act === 'homeNew') {
+        const code = String((document.querySelector('form[data-form=barcode] [name=code]') || {}).value || '').replace(/\s+/g, '');
+        go('#/edit/new' + (code ? '?barcode=' + encodeURIComponent(code) : ''));
+      }
+      else if (act === 'storeMove') {
+        const ids = S.stores.map(x => x.id), i = ids.indexOf(id), j = i + Number(el.dataset.d);
+        if (i >= 0 && j >= 0 && j < ids.length) { const t = ids[i]; ids[i] = ids[j]; ids[j] = t; await setSetting('storeOrder', ids); sortStores(); render(); }
       }
       else if (act === 'catMove') {
         const tree = catTree(), i = Number(id), j = i + Number(el.dataset.d);
@@ -1405,6 +1451,14 @@ function ptFields(s) {
     const kind = f.dataset.form, id = f.dataset.id, fd = new FormData(f);
     try {
       if (kind === 'barcode') { handleCode(fd.get('code')); }
+      else if (kind === 'batch') {
+        if (!batchSel.size) { toast('請先勾選要修改的商品'); return; }
+        const cat = String(fd.get('category') || ''), sub = String(fd.get('subcategory') || '');
+        if (!cat && !confirm('主類別是「未分類」，已選 ' + batchSel.size + ' 件會變成未分類，確定嗎？')) return;
+        let n = 0;
+        for (const id of Array.from(batchSel)) { const it = itemById(id); if (it) { await save('items', Object.assign({}, it, { category: cat, subcategory: cat ? sub : '' })); n++; } }
+        batchMode = false; batchSel.clear(); toast('已更新 ' + n + ' 件商品的類別'); render();
+      }
       else if (kind === 'price') {
         const dk = fd.get('dealKind');
         let deal = null;
@@ -1619,6 +1673,11 @@ function ptFields(s) {
         const n = catTree().find(x => x.name === t.value);
         sub.innerHTML = '<option value="">（無）</option>' + ((n && n.subs) || []).map(x => '<option>' + esc(x) + '</option>').join('');
       }
+      else if (t.matches && t.matches('input[data-bsel]')) {
+        if (t.checked) batchSel.add(t.value); else batchSel.delete(t.value);
+        const n = $('#batchCount'); if (n) n.textContent = batchSel.size;
+      }
+      else if (t.id === 'wholeOff') { const c = cart(); c.wholeOff = Math.max(0, Number(t.value) || 0); await setSetting('cart', c); render(); }
       else if (t.id === 'cartDetailSet') { await setSetting('cartDetail', t.checked); }
       else if (t.id === 'cartDate') { const c = cart(); c.date = t.value || Core.todayStr(); await setSetting('cart', c); render(); }
       else if (t.id === 'cartPlace') { const c = cart(); c.place = t.value; await setSetting('cart', c); }
@@ -1704,12 +1763,27 @@ function ptFields(s) {
     if (!kw) { toast('請先輸入商品名稱或條碼，再查價'); return; }
     const url = Core.searchUrl(store.template, kw);
     if (!Core.isHttpUrl(url)) { toast(store.name + ' 的搜尋網址範本有誤，請到設定修改'); return; }
+    copyText(store.template.includes('pxgo.com.tw') ? kw : '');
     window.open(url, '_blank', 'noopener');
+  }
+  function copyText(t) {
+    if (!t) return;
+    try { navigator.clipboard.writeText(t).then(() => toast('已複製「' + t + '」，若搜尋框是空的就貼上'), () => {}); } catch (e) { /* 不支援就略過 */ }
+  }
+  function openGoogle() {
+    const nameEl = document.querySelector('form[data-form=item] [name=name]');
+    const bcEl = document.querySelector('form[data-form=item] [name=barcode]');
+    const brEl = document.querySelector('form[data-form=item] [name=brand]');
+    const name = (nameEl && nameEl.value.trim()) || '', br = (brEl && brEl.value.trim()) || '';
+    const kw = name ? (br && !name.includes(br) ? br + ' ' : '') + name : (bcEl && bcEl.value.trim()) || '';
+    if (!kw) { toast('請先輸入商品名稱或條碼，再查價'); return; }
+    window.open('https://www.google.com/search?q=' + encodeURIComponent(kw), '_blank', 'noopener');
   }
   function showSearchSheet() {
     const sh = $('#sheet');
     sh.innerHTML = '<div class="sheet-card"><b>到哪個賣場查價？</b>' +
       searchStores().map(s => '<button type="button" data-act="openSearch" data-store="' + esc(s.id) + '">' + esc(s.name) + '</button>').join('') +
+      '<button type="button" data-act="openGoogle">Google 搜尋</button>' +
       '<button type="button" data-act="closeSheet">取消</button></div>';
     sh.hidden = false;
   }
